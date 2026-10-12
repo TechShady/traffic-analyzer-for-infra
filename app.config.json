@@ -1,9 +1,9 @@
 {
   "$schema": "./.dt-app/app.config.schema.json",
-  "environmentUrl": "https://abc123.apps.dynatrace.com/",
+  "environmentUrl": "https://guu84124.apps.dynatrace.com",
   "app": {
     "name": "Traffic Analyzer for Infrastructure",
-    "version": "0.25.3",
+    "version": "0.25.11",
     "description": "Not an official Dynatrace app. github.com/TechShady/traffic-analyzer-for-infra",
     "icon": "./assets/icon.svg",
     "id": "my.traffic.analyzer.infra.app",
@@ -15,7 +15,8 @@
       { "name": "environment-api:metrics:read", "comment": "read metrics v2" },
       { "name": "storage:events:read", "comment": "read events" },
       { "name": "storage:system:read", "comment": "read system data" },
-      { "name": "environment-api:entities:read", "comment": "read entities v2" }
+      { "name": "environment-api:entities:read", "comment": "read entities v2" },
+      { "name": "davis-copilot:conversations:execute", "comment": "Dynatrace Intelligence - Davis CoPilot generative analysis" }
     ]
   }
 }
