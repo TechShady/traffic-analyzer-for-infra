@@ -1657,7 +1657,7 @@ export const TrafficAnalyzer = () => {
               <tr><td style={{ padding: 4 }}>Traffic</td><td style={{ padding: 4 }}><code>{trafficMetric}</code></td></tr>
               <tr><td style={{ padding: 4 }}>CPU</td><td style={{ padding: 4 }}><code>dt.host.cpu.usage</code></td></tr>
               <tr><td style={{ padding: 4 }}>Memory</td><td style={{ padding: 4 }}><code>dt.host.memory.usage</code></td></tr>
-              <tr><td style={{ padding: 4 }}>Network I/O</td><td style={{ padding: 4 }}><code>dt.host.network.nic.bytes.rx</code></td></tr>
+              <tr><td style={{ padding: 4 }}>Network I/O</td><td style={{ padding: 4 }}><code>dt.host.net.nic.bytes_tx</code></td></tr>
             </tbody>
           </table>
         </div>

@@ -74,7 +74,7 @@ export function metricsQuery(hosts: string[], timeframeDays: number = 7, traffic
 Traffic = avg(${trafficMetric}),
 Metric1 = avg(dt.host.cpu.usage),
 Metric2 = avg(dt.host.memory.usage),
-Metric3 = avg(dt.host.network.nic.bytes.rx),${hostFilter(hosts)}
+Metric3 = avg(dt.host.net.nic.bytes_tx),${hostFilter(hosts)}
 },
 from: -${timeframeDays}d,
 interval: 5m
@@ -182,7 +182,7 @@ interval: 5m
  */
 export function networkByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
   return `timeseries {
-  netBytes = avg(dt.host.network.nic.bytes.rx), Traffic = avg(${trafficMetric}),${hostFilter(hosts)}, by:{dt.entity.host}
+  netBytes = avg(dt.host.net.nic.bytes_tx), Traffic = avg(${trafficMetric}),${hostFilter(hosts)}, by:{dt.entity.host}
 },
 union: TRUE,
 from: -${timeframeDays}d,
@@ -336,7 +336,7 @@ export function analyticsQuery(hosts: string[], timeframeDays: number = 7, traff
 Traffic = avg(${trafficMetric}),
 Metric1 = avg(dt.host.cpu.usage),
 Metric2 = avg(dt.host.memory.usage),
-Metric3 = avg(dt.host.network.nic.bytes.rx),${hostFilter(hosts)}
+Metric3 = avg(dt.host.net.nic.bytes_tx),${hostFilter(hosts)}
 },
 from: -${timeframeDays}d,
 interval: 5m
