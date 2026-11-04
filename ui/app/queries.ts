@@ -16,13 +16,13 @@
  *  [9]  Memory.AvgLowerThanMedian
  *  [10] Memory.AvgHigherThanMedian
  *  [11] Memory.PercentChange
- *  [12] Disk.Median
- *  [13] Disk.AvgLowerThanMedian
- *  [14] Disk.AvgHigherThanMedian
- *  [15] Disk.PercentChange
+ *  [12] Net.Median
+ *  [13] Net.AvgLowerThanMedian
+ *  [14] Net.AvgHigherThanMedian
+ *  [15] Net.PercentChange
  *  [16] CPU.PCC   (Pearson Correlation Coefficient vs Traffic)
  *  [17] Memory.PCC
- *  [18] Disk.PCC
+ *  [18] Net.PCC
  */
 
 function hostFilter(hosts: string[]): string {
@@ -74,7 +74,7 @@ export function metricsQuery(hosts: string[], timeframeDays: number = 7, traffic
 Traffic = avg(${trafficMetric}),
 Metric1 = avg(dt.host.cpu.usage),
 Metric2 = avg(dt.host.memory.usage),
-Metric3 = avg(dt.host.disk.free),${hostFilter(hosts)}
+Metric3 = avg(dt.host.network.nic.bytes.rx),${hostFilter(hosts)}
 },
 from: -${timeframeDays}d,
 interval: 5m
@@ -93,7 +93,7 @@ interval: 5m
 | fieldsAdd Metric2.AvgLowerThanMedian = arrayAvg(iCollectArray(if(Metric2[] < Metric2.Median, Metric2[], else:null)))
 | fieldsAdd Metric2.AvgHigherThanMedian = arrayAvg(iCollectArray(if(Metric2[] > Metric2.Median, Metric2[], else:null)))
 | fieldsAdd Metric2.PercentChange = 100 * (Metric2.AvgHigherThanMedian - Metric2.AvgLowerThanMedian) / (Metric2.AvgLowerThanMedian)
-// Metric3 (Disk)
+// Metric3 (Network I/O)
 | fieldsAdd Metric3.Median = arrayAvg(Metric3)
 | fieldsAdd Metric3.AvgLowerThanMedian = arrayAvg(iCollectArray(if(Metric3[] < Metric3.Median, Metric3[], else:null)))
 | fieldsAdd Metric3.AvgHigherThanMedian = arrayAvg(iCollectArray(if(Metric3[] > Metric3.Median, Metric3[], else:null)))
@@ -178,27 +178,27 @@ interval: 5m
 }
 
 /**
- * Disk by host query with per-host PCC computation.
+ * Network I/O by host query with per-host PCC computation.
  */
-export function diskByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
+export function networkByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
   return `timeseries {
-  diskFree = avg(dt.host.disk.used.percent), Traffic = avg(${trafficMetric}),${hostFilter(hosts)}, by:{dt.entity.host}
+  netBytes = avg(dt.host.network.nic.bytes.rx), Traffic = avg(${trafficMetric}),${hostFilter(hosts)}, by:{dt.entity.host}
 },
 union: TRUE,
 from: -${timeframeDays}d,
 interval: 5m
-// Pearson Correlation Coefficient - diskFree vs Traffic
-| fieldsAdd pcc.n = toDouble(arraySize(arrayRemoveNulls(iCollectArray(if(isNotNull(diskFree[]) AND isNotNull(Traffic[]), 1, else:null)))))
-| fieldsAdd pcc.sumXY = arraySum(iCollectArray(diskFree[] * Traffic[]))
-| fieldsAdd pcc.sumX = arraySum(diskFree), pcc.sumY = arraySum(Traffic)
-| fieldsAdd pcc.sumX2 = arraySum(iCollectArray(diskFree[] * diskFree[])), pcc.sumY2 = arraySum(iCollectArray(Traffic[] * Traffic[]))
-| fieldsAdd diskFree.PCC = (pcc.n * pcc.sumXY - pcc.sumX * pcc.sumY) / sqrt((pcc.n * pcc.sumX2 - pcc.sumX * pcc.sumX) * (pcc.n * pcc.sumY2 - pcc.sumY * pcc.sumY))
+// Pearson Correlation Coefficient - netBytes vs Traffic
+| fieldsAdd pcc.n = toDouble(arraySize(arrayRemoveNulls(iCollectArray(if(isNotNull(netBytes[]) AND isNotNull(Traffic[]), 1, else:null)))))
+| fieldsAdd pcc.sumXY = arraySum(iCollectArray(netBytes[] * Traffic[]))
+| fieldsAdd pcc.sumX = arraySum(netBytes), pcc.sumY = arraySum(Traffic)
+| fieldsAdd pcc.sumX2 = arraySum(iCollectArray(netBytes[] * netBytes[])), pcc.sumY2 = arraySum(iCollectArray(Traffic[] * Traffic[]))
+| fieldsAdd netBytes.PCC = (pcc.n * pcc.sumXY - pcc.sumX * pcc.sumY) / sqrt((pcc.n * pcc.sumX2 - pcc.sumX * pcc.sumX) * (pcc.n * pcc.sumY2 - pcc.sumY * pcc.sumY))
 | fieldsRemove pcc.n, pcc.sumXY, pcc.sumX, pcc.sumY, pcc.sumX2, pcc.sumY2
-| fieldsAdd diskFree.Median = arrayAvg(diskFree)
-| fieldsAdd diskFree.AvgLowerThanMedian = arrayAvg(iCollectArray(if(diskFree[] < diskFree.Median, diskFree[], else: null)))
-| fieldsAdd diskFree.AvgHigherThanMedian = arrayAvg(iCollectArray(if(diskFree[] > diskFree.Median, diskFree[], else: null)))
-| fieldsAdd diskFree.PercentChange = 100 * (diskFree.AvgHigherThanMedian - diskFree.AvgLowerThanMedian) / (diskFree.AvgLowerThanMedian)
-| fields dt.entity.host, \`Host Name\` = entityName(dt.entity.host), \`Pearson Correlation Coefficient\` = diskFree.PCC, \`Observed Disk Free Low\` = diskFree.AvgLowerThanMedian, \`Observed Disk Free Avg\` = diskFree.Median, \`Observed Disk Free High\` = diskFree.AvgHigherThanMedian, diskFree.PercentChange
+| fieldsAdd netBytes.Median = arrayAvg(netBytes)
+| fieldsAdd netBytes.AvgLowerThanMedian = arrayAvg(iCollectArray(if(netBytes[] < netBytes.Median, netBytes[], else: null)))
+| fieldsAdd netBytes.AvgHigherThanMedian = arrayAvg(iCollectArray(if(netBytes[] > netBytes.Median, netBytes[], else: null)))
+| fieldsAdd netBytes.PercentChange = 100 * (netBytes.AvgHigherThanMedian - netBytes.AvgLowerThanMedian) / (netBytes.AvgLowerThanMedian)
+| fields dt.entity.host, \`Host Name\` = entityName(dt.entity.host), \`Pearson Correlation Coefficient\` = netBytes.PCC, \`Observed Net I/O Low\` = netBytes.AvgLowerThanMedian, \`Observed Net I/O Avg\` = netBytes.Median, \`Observed Net I/O High\` = netBytes.AvgHigherThanMedian, netBytes.PercentChange
 | sort \`Pearson Correlation Coefficient\` desc
 | filterOut isNull(\`Pearson Correlation Coefficient\`)
 | limit ${topN}`;
@@ -242,11 +242,11 @@ export interface MetricsData {
   memHigh: number;
   memChange: number;
   memPCC: number;
-  diskMedian: number;
-  diskLow: number;
-  diskHigh: number;
-  diskChange: number;
-  diskPCC: number;
+  netMedian: number;
+  netLow: number;
+  netHigh: number;
+  netChange: number;
+  netPCC: number;
 }
 
 export function parseMetrics(records: Array<Record<string, unknown>> | null | undefined): MetricsData | null {
@@ -272,11 +272,11 @@ export function parseMetrics(records: Array<Record<string, unknown>> | null | un
     memHigh: num("Metric2.AvgHigherThanMedian"),
     memChange: num("Metric2.PercentChange"),
     memPCC: num("Metric2.PCC"),
-    diskMedian: num("Metric3.Median"),
-    diskLow: num("Metric3.AvgLowerThanMedian"),
-    diskHigh: num("Metric3.AvgHigherThanMedian"),
-    diskChange: num("Metric3.PercentChange"),
-    diskPCC: num("Metric3.PCC"),
+    netMedian: num("Metric3.Median"),
+    netLow: num("Metric3.AvgLowerThanMedian"),
+    netHigh: num("Metric3.AvgHigherThanMedian"),
+    netChange: num("Metric3.PercentChange"),
+    netPCC: num("Metric3.PCC"),
   };
 }
 
@@ -336,7 +336,7 @@ export function analyticsQuery(hosts: string[], timeframeDays: number = 7, traff
 Traffic = avg(${trafficMetric}),
 Metric1 = avg(dt.host.cpu.usage),
 Metric2 = avg(dt.host.memory.usage),
-Metric3 = avg(dt.host.disk.free),${hostFilter(hosts)}
+Metric3 = avg(dt.host.network.nic.bytes.rx),${hostFilter(hosts)}
 },
 from: -${timeframeDays}d,
 interval: 5m
@@ -385,11 +385,11 @@ export interface AnalyticsData {
   traffic: { p95: number; p99: number; min: number; max: number; mean: number; stdDev: number; skew: number };
   cpu: { p95: number; p99: number; min: number; max: number; mean: number; stdDev: number; skew: number; pcc: number; lagPCC15m: number; lagPCC30m: number; lagPCC1h: number };
   mem: { p95: number; p99: number; min: number; max: number; mean: number; stdDev: number; skew: number; pcc: number; lagPCC15m: number; lagPCC30m: number; lagPCC1h: number };
-  disk: { p95: number; p99: number; min: number; max: number; mean: number; stdDev: number; skew: number; pcc: number; lagPCC15m: number; lagPCC30m: number; lagPCC1h: number };
+  net: { p95: number; p99: number; min: number; max: number; mean: number; stdDev: number; skew: number; pcc: number; lagPCC15m: number; lagPCC30m: number; lagPCC1h: number };
   trafficArr: number[];
   cpuArr: number[];
   memArr: number[];
-  diskArr: number[];
+  netArr: number[];
 }
 
 export function parseAnalytics(records: Array<Record<string, unknown>> | null | undefined): AnalyticsData | null {
@@ -404,22 +404,22 @@ export function parseAnalytics(records: Array<Record<string, unknown>> | null | 
   const trafficArr = toArr("Traffic");
   const cpuArr = toArr("Metric1");
   const memArr = toArr("Metric2");
-  const diskArr = toArr("Metric3");
+  const netArr = toArr("Metric3");
 
   const trafficMean = n("Traffic.Mean");
   const cpuMean = n("Metric1.Mean");
   const memMean = n("Metric2.Mean");
-  const diskMean = n("Metric3.Mean");
+  const netMean = n("Metric3.Mean");
 
   const trafficStd = computeStdDev(trafficArr, trafficMean);
   const cpuStd = computeStdDev(cpuArr, cpuMean);
   const memStd = computeStdDev(memArr, memMean);
-  const diskStd = computeStdDev(diskArr, diskMean);
+  const netStd = computeStdDev(netArr, netMean);
 
   // PCC at lag 0
   const cpuPCC = computePCC(cpuArr, trafficArr);
   const memPCC = computePCC(memArr, trafficArr);
-  const diskPCC = computePCC(diskArr, trafficArr);
+  const netPCC = computePCC(netArr, trafficArr);
 
   // Lag PCC: shift traffic by offset, trim metric to same length
   const lagPCC = (metricArr: number[], lag: number) => {
@@ -432,10 +432,10 @@ export function parseAnalytics(records: Array<Record<string, unknown>> | null | 
     traffic: { p95: n("Traffic.P95"), p99: n("Traffic.P99"), min: n("Traffic.Min"), max: n("Traffic.Max"), mean: trafficMean, stdDev: trafficStd, skew: computeSkewness(trafficArr, trafficMean, trafficStd) },
     cpu: { p95: n("Metric1.P95"), p99: n("Metric1.P99"), min: n("Metric1.Min"), max: n("Metric1.Max"), mean: cpuMean, stdDev: cpuStd, skew: computeSkewness(cpuArr, cpuMean, cpuStd), pcc: cpuPCC, lagPCC15m: lagPCC(cpuArr, 3), lagPCC30m: lagPCC(cpuArr, 6), lagPCC1h: lagPCC(cpuArr, 12) },
     mem: { p95: n("Metric2.P95"), p99: n("Metric2.P99"), min: n("Metric2.Min"), max: n("Metric2.Max"), mean: memMean, stdDev: memStd, skew: computeSkewness(memArr, memMean, memStd), pcc: memPCC, lagPCC15m: lagPCC(memArr, 3), lagPCC30m: lagPCC(memArr, 6), lagPCC1h: lagPCC(memArr, 12) },
-    disk: { p95: n("Metric3.P95"), p99: n("Metric3.P99"), min: n("Metric3.Min"), max: n("Metric3.Max"), mean: diskMean, stdDev: diskStd, skew: computeSkewness(diskArr, diskMean, diskStd), pcc: diskPCC, lagPCC15m: lagPCC(diskArr, 3), lagPCC30m: lagPCC(diskArr, 6), lagPCC1h: lagPCC(diskArr, 12) },
+    net: { p95: n("Metric3.P95"), p99: n("Metric3.P99"), min: n("Metric3.Min"), max: n("Metric3.Max"), mean: netMean, stdDev: netStd, skew: computeSkewness(netArr, netMean, netStd), pcc: netPCC, lagPCC15m: lagPCC(netArr, 3), lagPCC30m: lagPCC(netArr, 6), lagPCC1h: lagPCC(netArr, 12) },
     trafficArr,
     cpuArr,
     memArr,
-    diskArr,
+    netArr,
   };
 }

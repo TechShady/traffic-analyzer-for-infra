@@ -3,7 +3,7 @@
   "environmentUrl": "https://guu84124.apps.dynatrace.com",
   "app": {
     "name": "Traffic Analyzer for Infrastructure",
-    "version": "0.25.11",
+    "version": "0.25.14",
     "description": "Not an official Dynatrace app. github.com/TechShady/traffic-analyzer-for-infra",
     "icon": "./assets/icon.svg",
     "id": "my.traffic.analyzer.infra.app",

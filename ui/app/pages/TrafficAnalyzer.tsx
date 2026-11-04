@@ -23,7 +23,7 @@ import {
   metricsQuery,
   cpuByHostQuery,
   memoryByHostQuery,
-  diskByHostQuery,
+  networkByHostQuery,
   analyticsQuery,
   parseMetrics,
   parseAnalytics,
@@ -32,6 +32,7 @@ import {
   computePCC,
 } from "../queries";
 import type { MetricsData, AnalyticsData } from "../queries";
+import { DTIntelligenceContext, DTIntelligenceButton, useDTIntelligence } from "../components/DynatraceIntelligence";
 
 const TRAFFIC_CHANGE_OPTIONS = [
   0, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75,
@@ -50,7 +51,7 @@ const TAB_DEFINITIONS = [
   { id: "metrics-forecast", title: "Metrics - Forecast" },
   { id: "top-cpu", title: "Top Impacted Entities - CPU" },
   { id: "top-memory", title: "Top Impacted Entities - Memory" },
-  { id: "top-disk", title: "Top Impacted Entities - Disk" },
+  { id: "top-disk", title: "Top Impacted Entities - Network I/O" },
   { id: "analytics", title: "Analytics" },
   { id: "saturation", title: "Saturation Countdown" },
   { id: "what-if", title: "What-If Scenarios" },
@@ -231,11 +232,11 @@ function AIInsightsPanel({ data, onClose }: { data: AIInsightsData; onClose?: ()
 // ── Analysis functions (rules-based, infra best practices) ──
 
 function analyzeOverview(p: {
-  cpuFcHigh: number; memFcHigh: number; diskFcHigh: number;
-  cpuProv: number; memProv: number; diskProv: number;
-  cpuPCC: number; memPCC: number; diskPCC: number;
+  cpuFcHigh: number; memFcHigh: number; netFcHigh: number;
+  cpuProv: number; memProv: number; netProv: number;
+  cpuPCC: number; memPCC: number; netPCC: number;
   provGoal: number; trafficPct: number;
-  cpuChange: number; memChange: number; diskChange: number;
+  cpuChange: number; memChange: number; netChange: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
@@ -244,28 +245,28 @@ function analyzeOverview(p: {
     else if (val >= 80) ins.push({ severity: "warning", text: `${name} forecast high is ${round(val)}% — in the 80–90% warning zone. Plan ahead.` });
     else ins.push({ severity: "good", text: `${name} forecast high is ${round(val)}% — below 80%, within healthy range.` });
   };
-  resStatus("CPU", p.cpuFcHigh); resStatus("Memory", p.memFcHigh); resStatus("Disk", p.diskFcHigh);
-  const weakPCC = ([["CPU", p.cpuPCC], ["Memory", p.memPCC], ["Disk", p.diskPCC]] as [string, number][]).filter(([, v]) => v < 0.3);
+  resStatus("CPU", p.cpuFcHigh); resStatus("Memory", p.memFcHigh); resStatus("Network I/O", p.netFcHigh);
+  const weakPCC = ([["CPU", p.cpuPCC], ["Memory", p.memPCC], ["Network I/O", p.netPCC]] as [string, number][]).filter(([, v]) => v < 0.3);
   if (weakPCC.length) ins.push({ severity: "warning", text: `${weakPCC.map(([n]) => n).join(", ")} ${weakPCC.length > 1 ? "have" : "has"} weak traffic correlation (PCC < 0.3) — forecasts may be less reliable for these resources.` });
-  const under = [["CPU", p.cpuProv], ["Memory", p.memProv], ["Disk", p.diskProv]] as [string, number][];
+  const under = [["CPU", p.cpuProv], ["Memory", p.memProv], ["Network I/O", p.netProv]] as [string, number][];
   const underNames = under.filter(([, v]) => v < 0).map(([n]) => n);
   if (underNames.length) { ins.push({ severity: "critical", text: `${underNames.join(", ")} projected to exceed the ${p.provGoal}% provisioning goal at +${p.trafficPct}% traffic.` }); recs.push({ impact: "high", text: `Plan capacity expansion for ${underNames.join(", ")} before reaching the ${p.provGoal}% threshold. Review the Saturation and Right-Sizing tabs for host-level detail.` }); }
   if (p.trafficPct > 0) recs.push({ impact: "medium", text: `At +${p.trafficPct}% traffic, use the Saturation Countdown and Right-Sizing tabs to identify which specific hosts need attention.` });
   if (p.cpuPCC >= 0.5 && p.memPCC >= 0.5) recs.push({ impact: "low", text: `CPU and Memory are both traffic-correlated — plan capacity changes together since a traffic spike will stress both simultaneously.` });
   const crit = ins.filter(i => i.severity === "critical").length;
   const warn = ins.filter(i => i.severity === "warning").length;
-  const summary = `The Overview tab is the capacity planning command center for Platform Engineers, SREs, and Infrastructure Managers. It answers the central question: can current infrastructure absorb +${p.trafficPct}% more traffic across CPU, Memory, and Disk simultaneously? Each resource gauge shows the PCC-weighted forecast high at the selected scenario — strong traffic correlation (PCC ≥ 0.7) makes forecasts highly reliable, while weak correlation (< 0.3) signals that other drivers dominate utilization and forecasts carry wider uncertainty. Provisioning headroom compares the forecast against your ${p.provGoal}% target: a positive score means capacity buffer exists, a negative score means the planning ceiling is already exceeded. Google SRE and AWS Well-Architected both recommend maintaining peak utilization below 80% with a 90-day capacity runway. Use the Saturation and Right-Sizing tabs for host-level drill-down once this overview flags a concern. ${crit >= 2 ? `Critical capacity risk detected across ${crit} resources at the +${p.trafficPct}% scenario — the fleet cannot handle this load without immediate expansion.` : crit === 1 ? `One resource is at critical capacity risk — prioritize it before the next traffic growth event.` : warn > 0 ? `Resources are approaching warning thresholds — proactive capacity planning is recommended.` : `All resources are forecast healthy with adequate headroom at the +${p.trafficPct}% scenario.`}`;
+  const summary = `The Overview tab is the capacity planning command center for Platform Engineers, SREs, and Infrastructure Managers. It answers the central question: can current infrastructure absorb +${p.trafficPct}% more traffic across CPU, Memory, and Network I/O simultaneously? Each resource gauge shows the PCC-weighted forecast high at the selected scenario — strong traffic correlation (PCC ≥ 0.7) makes forecasts highly reliable, while weak correlation (< 0.3) signals that other drivers dominate utilization and forecasts carry wider uncertainty. Provisioning headroom compares the forecast against your ${p.provGoal}% target: a positive score means capacity buffer exists, a negative score means the planning ceiling is already exceeded. Google SRE and AWS Well-Architected both recommend maintaining peak utilization below 80% with a 90-day capacity runway. Use the Saturation and Right-Sizing tabs for host-level drill-down once this overview flags a concern. ${crit >= 2 ? `Critical capacity risk detected across ${crit} resources at the +${p.trafficPct}% scenario — the fleet cannot handle this load without immediate expansion.` : crit === 1 ? `One resource is at critical capacity risk — prioritize it before the next traffic growth event.` : warn > 0 ? `Resources are approaching warning thresholds — proactive capacity planning is recommended.` : `All resources are forecast healthy with adequate headroom at the +${p.trafficPct}% scenario.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
 }
 
 function analyzeForecastBreakdown(p: {
   cpuObsHigh: number; cpuFcHigh: number; cpuFcPct: number;
   memObsHigh: number; memFcHigh: number; memFcPct: number;
-  diskObsHigh: number; diskFcHigh: number; diskFcPct: number;
+  netObsHigh: number; netFcHigh: number; netFcPct: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
-  const deltas = [["CPU", p.cpuFcHigh - p.cpuObsHigh, p.cpuFcHigh, p.cpuFcPct], ["Memory", p.memFcHigh - p.memObsHigh, p.memFcHigh, p.memFcPct], ["Disk", p.diskFcHigh - p.diskObsHigh, p.diskFcHigh, p.diskFcPct]] as [string, number, number, number][];
+  const deltas = [["CPU", p.cpuFcHigh - p.cpuObsHigh, p.cpuFcHigh, p.cpuFcPct], ["Memory", p.memFcHigh - p.memObsHigh, p.memFcHigh, p.memFcPct], ["Network I/O", p.netFcHigh - p.netObsHigh, p.netFcHigh, p.netFcPct]] as [string, number, number, number][];
   deltas.sort((a, b) => b[1] - a[1]);
   deltas.forEach(([name, delta, fcHigh, fcPct]) => {
     if (fcHigh >= 90) ins.push({ severity: "critical", text: `${name} forecast high is ${round(fcHigh)}% — critical threshold exceeded (Δ +${round(delta)}% from observed).` });
@@ -276,14 +277,14 @@ function analyzeForecastBreakdown(p: {
   if (largest[1] > 10) recs.push({ impact: "high", text: `${largest[0]} shows the largest increase (${round(largest[1])}pp above observed). Prioritize capacity review for this resource.` });
   recs.push({ impact: "medium", text: `Use the Top Impacted Entities tabs to identify which specific hosts are driving the largest forecast deltas.` });
   const allGreen = deltas.every(([, , fch]) => fch < 80);
-  const summary = `The Forecast Breakdown tab is for Capacity Planners and Infrastructure Engineers who need to understand exactly how much each resource changes between observed conditions and the projected traffic scenario. Rather than showing only final forecast values, this tab decomposes the delta — how many percentage points does CPU, Memory, or Disk Free shift as traffic increases? This reveals which resources are traffic-elastic and will hit thresholds faster under sustained growth versus which are capacity-stable. The horizontal bar charts compare observed low, average, and high values against their forecast counterparts, making traffic sensitivity visually obvious. Best practice is to act on the resource with the largest delta-and-high combination first, as it will reach capacity limits soonest. ${allGreen ? `All three resources are forecasted below 80% at this scenario — the observed-to-forecast delta is modest and capacity looks well-positioned.` : `${deltas[0][0]} shows the largest forecast increase — review the Top Impacted Entities tabs to find which hosts are driving this delta.`}`;
+  const summary = `The Forecast Breakdown tab is for Capacity Planners and Infrastructure Engineers who need to understand exactly how much each resource changes between observed conditions and the projected traffic scenario. Rather than showing only final forecast values, this tab decomposes the delta — how many percentage points does CPU, Memory, or Network I/O shift as traffic increases? This reveals which resources are traffic-elastic and will hit thresholds faster under sustained growth versus which are capacity-stable. The horizontal bar charts compare observed low, average, and high values against their forecast counterparts, making traffic sensitivity visually obvious. Best practice is to act on the resource with the largest delta-and-high combination first, as it will reach capacity limits soonest. ${allGreen ? `All three resources are forecasted below 80% at this scenario — the observed-to-forecast delta is modest and capacity looks well-positioned.` : `${deltas[0][0]} shows the largest forecast increase — review the Top Impacted Entities tabs to find which hosts are driving this delta.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
 }
 
 function analyzeMetricsObserved(p: {
   cpuLow: number; cpuAvg: number; cpuHigh: number; cpuChange: number;
   memLow: number; memAvg: number; memHigh: number; memChange: number;
-  diskLow: number; diskAvg: number; diskHigh: number; diskChange: number;
+  netLow: number; netAvg: number; netHigh: number; netChange: number;
   trafficChange: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
@@ -294,20 +295,20 @@ function analyzeMetricsObserved(p: {
     else ins.push({ severity: "good", text: `${name} high average is ${round(high)}% — healthy under current observed load.` });
     if (change >= 20) ins.push({ severity: "warning", text: `${name} shows ${round(change)}% swing between low and high periods — high variability suggests spiky workloads that may stress capacity unexpectedly.` });
   };
-  check("CPU", p.cpuHigh, p.cpuChange); check("Memory", p.memHigh, p.memChange); check("Disk", p.diskHigh, p.diskChange);
+  check("CPU", p.cpuHigh, p.cpuChange); check("Memory", p.memHigh, p.memChange); check("Network I/O", p.netHigh, p.netChange);
   if (p.trafficChange >= 30) ins.push({ severity: "info", text: `Traffic itself varies ${round(p.trafficChange)}% between low and high periods — this variability is the foundation of all forecasts.` });
-  const maxChange = Math.max(p.cpuChange, p.memChange, p.diskChange);
+  const maxChange = Math.max(p.cpuChange, p.memChange, p.netChange);
   if (maxChange >= 20) recs.push({ impact: "medium", text: `High resource variability suggests bursty workloads. Ensure your provisioning goal accounts for peak periods, not averages.` });
   recs.push({ impact: "low", text: `Observed metrics are baseline — apply a traffic scenario using the slider to see how these values are projected to change under load.` });
-  const worstHigh = Math.max(p.cpuHigh, p.memHigh, p.diskHigh);
-  const summary = `The Metrics Observed tab gives Capacity Analysts, SREs, and Platform Engineers the ground-truth baseline of actual infrastructure behavior with no traffic scenario applied — these values are the foundation all forecasts are built from. It shows low, average, and high utilization for CPU, Memory, Disk Free, and the traffic metric across the selected timeframe, along with the percent swing between low and high periods. A swing above 20% indicates volatile, bursty workloads that require peak-based provisioning rather than average-based planning — one of the most common sources of capacity surprises in production. This tab is the right starting point: if observed values are already in warning or critical territory, no traffic growth is needed to have a capacity problem. ${worstHigh >= 90 ? `At least one resource is already at critical levels under observed conditions — investigate and resolve this before applying any traffic growth scenario.` : worstHigh >= 80 ? `Observed data shows resources in the warning zone — limited headroom exists even without traffic growth.` : `Observed resource levels are within healthy bounds — the forecasting foundation is solid. Apply a traffic scenario to assess future capacity needs.`}`;
+  const worstHigh = Math.max(p.cpuHigh, p.memHigh, p.netHigh);
+  const summary = `The Metrics Observed tab gives Capacity Analysts, SREs, and Platform Engineers the ground-truth baseline of actual infrastructure behavior with no traffic scenario applied — these values are the foundation all forecasts are built from. It shows low, average, and high utilization for CPU, Memory, Network I/O, and the traffic metric across the selected timeframe, along with the percent swing between low and high periods. A swing above 20% indicates volatile, bursty workloads that require peak-based provisioning rather than average-based planning — one of the most common sources of capacity surprises in production. This tab is the right starting point: if observed values are already in warning or critical territory, no traffic growth is needed to have a capacity problem. ${worstHigh >= 90 ? `At least one resource is already at critical levels under observed conditions — investigate and resolve this before applying any traffic growth scenario.` : worstHigh >= 80 ? `Observed data shows resources in the warning zone — limited headroom exists even without traffic growth.` : `Observed resource levels are within healthy bounds — the forecasting foundation is solid. Apply a traffic scenario to assess future capacity needs.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
 }
 
 function analyzeMetricsForecast(p: {
   cpuFcLow: number; cpuFcAvg: number; cpuFcHigh: number; cpuFcPct: number;
   memFcLow: number; memFcAvg: number; memFcHigh: number; memFcPct: number;
-  diskFcLow: number; diskFcAvg: number; diskFcHigh: number; diskFcPct: number;
+  netFcLow: number; netFcAvg: number; netFcHigh: number; netFcPct: number;
   trafficPct: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
@@ -319,12 +320,12 @@ function analyzeMetricsForecast(p: {
   };
   check("CPU", p.cpuFcLow, p.cpuFcAvg, p.cpuFcHigh, p.cpuFcPct);
   check("Memory", p.memFcLow, p.memFcAvg, p.memFcHigh, p.memFcPct);
-  check("Disk", p.diskFcLow, p.diskFcAvg, p.diskFcHigh, p.diskFcPct);
+  check("Network I/O", p.netFcLow, p.netFcAvg, p.netFcHigh, p.netFcPct);
   if (p.trafficPct === 0) ins.push({ severity: "info", text: `Traffic slider is at 0% — these values reflect current observed metrics. Adjust the slider to model growth scenarios.` });
-  const maxFcHigh = Math.max(p.cpuFcHigh, p.memFcHigh, p.diskFcHigh);
+  const maxFcHigh = Math.max(p.cpuFcHigh, p.memFcHigh, p.netFcHigh);
   if (maxFcHigh >= 80) recs.push({ impact: "high", text: `At +${p.trafficPct}% traffic, one or more resources hit the warning/critical zone. Run What-If Scenarios to find the traffic threshold where each resource first becomes critical.` });
   recs.push({ impact: "medium", text: `Cross-reference with the Top Impacted Entities tabs to identify which hosts will first breach capacity at this traffic level.` });
-  const summary = `The Metrics Forecast tab gives Capacity Planners and Infrastructure Engineers a forward-looking view of what CPU, Memory, Disk Free, and traffic volumes will look like at the currently selected scenario — the quantitative complement to the Observed tab. It shows low, average, and high forecast values per resource along with the percentage growth from baseline, making it easy to communicate specific capacity requirements in concrete terms. Forecasts are linear projections scaled by PCC: resources with weak traffic correlation show muted growth regardless of the traffic slider, which is a signal that their utilization is driven by other factors not captured by the traffic metric. Use What-If Scenarios to explore multiple growth milestones without repeatedly adjusting the slider. ${maxFcHigh >= 90 ? `At +${p.trafficPct}% traffic, critical thresholds are breached — infrastructure cannot sustain this load without additional capacity.` : maxFcHigh >= 80 ? `At +${p.trafficPct}% traffic, resources are entering the warning zone — capacity action is recommended before this growth level is reached.` : `All resources are forecast in the healthy range at +${p.trafficPct}% traffic — current infrastructure has headroom to absorb this projected load.`}`;
+  const summary = `The Metrics Forecast tab gives Capacity Planners and Infrastructure Engineers a forward-looking view of what CPU, Memory, Network I/O, and traffic volumes will look like at the currently selected scenario — the quantitative complement to the Observed tab. It shows low, average, and high forecast values per resource along with the percentage growth from baseline, making it easy to communicate specific capacity requirements in concrete terms. Forecasts are linear projections scaled by PCC: resources with weak traffic correlation show muted growth regardless of the traffic slider, which is a signal that their utilization is driven by other factors not captured by the traffic metric. Use What-If Scenarios to explore multiple growth milestones without repeatedly adjusting the slider. ${maxFcHigh >= 90 ? `At +${p.trafficPct}% traffic, critical thresholds are breached — infrastructure cannot sustain this load without additional capacity.` : maxFcHigh >= 80 ? `At +${p.trafficPct}% traffic, resources are entering the warning zone — capacity action is recommended before this growth level is reached.` : `All resources are forecast in the healthy range at +${p.trafficPct}% traffic — current infrastructure has headroom to absorb this projected load.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
 }
 
@@ -355,12 +356,12 @@ function analyzeTopHosts(p: {
 }
 
 function analyzeAnalytics(p: {
-  cpuPCC: number; memPCC: number; diskPCC: number;
-  cpuR2: number; memR2: number; diskR2: number;
-  cpuElast: number; memElast: number; diskElast: number;
-  cpuLagBest: string; memLagBest: string; diskLagBest: string;
-  cpuCV: number; memCV: number; diskCV: number;
-  cpuP99: number; memP99: number; diskP99: number;
+  cpuPCC: number; memPCC: number; netPCC: number;
+  cpuR2: number; memR2: number; netR2: number;
+  cpuElast: number; memElast: number; netElast: number;
+  cpuLagBest: string; memLagBest: string; netLagBest: string;
+  cpuCV: number; memCV: number; netCV: number;
+  cpuP99: number; memP99: number; netP99: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
@@ -370,15 +371,15 @@ function analyzeAnalytics(p: {
     else if (pcc >= 0.3) ins.push({ severity: "warning", text: `${name} has moderate traffic correlation (PCC ${round(pcc)}) — traffic is one factor but others dominate. Forecasts have wider uncertainty.` });
     else ins.push({ severity: "warning", text: `${name} shows weak traffic correlation (PCC ${round(pcc)}) — traffic is a poor predictor of ${name.toLowerCase()}. Investigate other drivers.` });
   };
-  pccInsight("CPU", p.cpuPCC); pccInsight("Memory", p.memPCC); pccInsight("Disk", p.diskPCC);
-  const highElast = [["CPU", p.cpuElast], ["Memory", p.memElast], ["Disk", p.diskElast]] as [string, number][];
+  pccInsight("CPU", p.cpuPCC); pccInsight("Memory", p.memPCC); pccInsight("Network I/O", p.netPCC);
+  const highElast = [["CPU", p.cpuElast], ["Memory", p.memElast], ["Network I/O", p.netElast]] as [string, number][];
   highElast.filter(([, e]) => Math.abs(e) > 1).forEach(([name, e]) => ins.push({ severity: "warning", text: `${name} elasticity is ${round(Math.abs(e))}x — it grows ${round(Math.abs(e))}× faster than traffic. This is a bottleneck risk under sustained traffic growth.` }));
   if (p.cpuCV > 0.3 || p.memCV > 0.3) ins.push({ severity: "warning", text: `High coefficient of variation on ${[p.cpuCV > 0.3 ? "CPU" : "", p.memCV > 0.3 ? "Memory" : ""].filter(Boolean).join("/")} indicates volatile, spiky usage. Plan for peak capacity, not averages.` });
-  if (Math.max(p.cpuPCC, p.memPCC, p.diskPCC) < 0.3) recs.push({ impact: "high", text: `All resources show weak traffic correlation. Consider reviewing the traffic metric used in Settings — it may not accurately represent the actual load driver.` });
+  if (Math.max(p.cpuPCC, p.memPCC, p.netPCC) < 0.3) recs.push({ impact: "high", text: `All resources show weak traffic correlation. Consider reviewing the traffic metric used in Settings — it may not accurately represent the actual load driver.` });
   const highElastNames = highElast.filter(([, e]) => Math.abs(e) > 1).map(([n]) => n);
   if (highElastNames.length) recs.push({ impact: "high", text: `${highElastNames.join(" and ")} amplify traffic changes. During traffic spikes, these resources will hit limits faster than others — ensure auto-scaling or over-provisioning covers them.` });
   recs.push({ impact: "low", text: `Lag correlation tells you how quickly resources respond to traffic. If a resource's best correlation is at a lag offset, pre-provision it before anticipated traffic events.` });
-  const bestPCC = Math.max(p.cpuPCC, p.memPCC, p.diskPCC);
+  const bestPCC = Math.max(p.cpuPCC, p.memPCC, p.netPCC);
   const summary = `The Analytics tab is for Infrastructure Engineers and Performance Analysts who want to understand the statistical relationship between traffic and resource utilization — moving beyond simple linear forecasts to assess confidence, sensitivity, and timing. Pearson Correlation Coefficient (PCC) and R² measure how reliably traffic predicts each resource: PCC ≥ 0.7 means forecasts are highly trustworthy, below 0.3 means traffic is a poor predictor and other drivers dominate. Elasticity quantifies amplification: a value above 1.0 means a resource grows faster than traffic and will hit capacity disproportionately during spikes. Coefficient of Variation (CV) captures volatility — high-CV resources must be provisioned to peak, not average, values to avoid surprise saturation. Lag correlation identifies whether resource utilization leads or lags traffic, enabling pre-provisioning before anticipated load events. ${bestPCC < 0.3 ? `Weak correlation across all resources — the selected traffic metric may not represent the actual load driver. Revisit the traffic metric in Settings.` : bestPCC >= 0.7 ? `Strong traffic correlation detected — forecasts carry high confidence. Focus on elasticity and lag metrics for precise capacity timing.` : `Moderate traffic correlation — forecasts are useful directional guides. Plan high-CV resources at P99 levels, not averages.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
 }
@@ -400,24 +401,24 @@ function analyzeSaturation(p: {
 }
 
 function analyzeWhatIf(p: {
-  scenarios: { name: string; trafficPct: number; cpuHigh: number; memHigh: number; diskHigh: number; cpuProv: number; memProv: number; diskProv: number }[];
+  scenarios: { name: string; trafficPct: number; cpuHigh: number; memHigh: number; netHigh: number; cpuProv: number; memProv: number; netProv: number }[];
 }): AIInsightsData {
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
   p.scenarios.forEach(s => {
-    const worst = Math.max(s.cpuHigh, s.memHigh, s.diskHigh);
-    const underProv = [s.cpuProv < 0 ? "CPU" : "", s.memProv < 0 ? "MEM" : "", s.diskProv < 0 ? "Disk" : ""].filter(Boolean);
+    const worst = Math.max(s.cpuHigh, s.memHigh, s.netHigh);
+    const underProv = [s.cpuProv < 0 ? "CPU" : "", s.memProv < 0 ? "MEM" : "", s.netProv < 0 ? "Net I/O" : ""].filter(Boolean);
     if (worst >= 90 || underProv.length > 0) ins.push({ severity: "critical", text: `Scenario "${s.name}" (+${s.trafficPct}%): resource${underProv.length ? ` (${underProv.join(", ")}) under-provisioned` : ` peaks at ${round(worst)}%`} — critical.` });
     else if (worst >= 80) ins.push({ severity: "warning", text: `Scenario "${s.name}" (+${s.trafficPct}%): at least one resource reaches ${round(worst)}% — warning zone.` });
     else ins.push({ severity: "good", text: `Scenario "${s.name}" (+${s.trafficPct}%): all resources below 80% — infrastructure handles this load.` });
   });
-  const critScenarios = p.scenarios.filter(s => Math.max(s.cpuHigh, s.memHigh, s.diskHigh) >= 90 || s.cpuProv < 0 || s.memProv < 0 || s.diskProv < 0);
+  const critScenarios = p.scenarios.filter(s => Math.max(s.cpuHigh, s.memHigh, s.netHigh) >= 90 || s.cpuProv < 0 || s.memProv < 0 || s.netProv < 0);
   if (critScenarios.length) recs.push({ impact: "high", text: `${critScenarios.length} scenario${critScenarios.length > 1 ? "s breach" : " breaches"} critical thresholds. Define your growth ceiling and plan capacity to cover the worst case.` });
-  const safeScenarios = p.scenarios.filter(s => Math.max(s.cpuHigh, s.memHigh, s.diskHigh) < 80);
+  const safeScenarios = p.scenarios.filter(s => Math.max(s.cpuHigh, s.memHigh, s.netHigh) < 80);
   if (safeScenarios.length) recs.push({ impact: "low", text: `Current infrastructure safely handles: ${safeScenarios.map(s => s.name).join(", ")}. Use this as your comfort envelope for traffic events.` });
   const worstCaseTraffic = p.scenarios.reduce((max, s) => s.trafficPct > max ? s.trafficPct : max, 0);
-  const allOk = p.scenarios.every(s => Math.max(s.cpuHigh, s.memHigh, s.diskHigh) < 80);
-  const summary = `The What-If Scenarios tab is built for Capacity Planners and Engineering Managers running pre-event infrastructure assessments — product launches, seasonal peaks, marketing campaigns, or major releases. It lets you define named traffic growth scenarios and immediately see whether CPU, Memory, and Disk all stay below your provisioning threshold at each level, providing a real-time capacity negotiation tool. The value is in establishing your comfort envelope: scenarios where all resources stay green define your safe operating range, while scenarios that breach thresholds define where additional capacity is required before committing to a traffic target. Each scenario evaluates all three resources simultaneously — a common planning mistake is optimizing for CPU alone while Memory or Disk quietly becomes the binding constraint. ${!p.scenarios.length ? `No scenarios defined — add scenarios to compare infrastructure capacity across different traffic growth projections.` : allOk ? `All ${p.scenarios.length} defined scenarios show all resources below 80% — infrastructure has sufficient headroom even at ${worstCaseTraffic}% traffic growth.` : critScenarios.length > 0 ? `${critScenarios.length} of ${p.scenarios.length} scenarios breach critical thresholds — identify the traffic ceiling and plan capacity before committing to those growth targets.` : `All scenarios are in the warning zone or better — no immediate crisis, but growth beyond these scenarios may push resources into critical territory.`}`;
+  const allOk = p.scenarios.every(s => Math.max(s.cpuHigh, s.memHigh, s.netHigh) < 80);
+  const summary = `The What-If Scenarios tab is built for Capacity Planners and Engineering Managers running pre-event infrastructure assessments — product launches, seasonal peaks, marketing campaigns, or major releases. It lets you define named traffic growth scenarios and immediately see whether CPU, Memory, and Network I/O all stay below your provisioning threshold at each level, providing a real-time capacity negotiation tool. The value is in establishing your comfort envelope: scenarios where all resources stay green define your safe operating range, while scenarios that breach thresholds define where additional capacity is required before committing to a traffic target. Each scenario evaluates all three resources simultaneously — a common planning mistake is optimizing for CPU alone while Memory or Network I/O quietly becomes the binding constraint. ${!p.scenarios.length ? `No scenarios defined — add scenarios to compare infrastructure capacity across different traffic growth projections.` : allOk ? `All ${p.scenarios.length} defined scenarios show all resources below 80% — infrastructure has sufficient headroom even at ${worstCaseTraffic}% traffic growth.` : critScenarios.length > 0 ? `${critScenarios.length} of ${p.scenarios.length} scenarios breach critical thresholds — identify the traffic ceiling and plan capacity before committing to those growth targets.` : `All scenarios are in the warning zone or better — no immediate crisis, but growth beyond these scenarios may push resources into critical territory.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
 }
 
@@ -457,33 +458,33 @@ function analyzeHeatmap(p: { critCount: number; warnCount: number; healthyCount:
 }
 
 function analyzeCorrelationMatrix(p: {
-  trafficCpu: number; trafficMem: number; trafficDisk: number;
-  cpuMem: number; cpuDisk: number; memDisk: number;
+  trafficCpu: number; trafficMem: number; trafficNet: number;
+  cpuMem: number; cpuNet: number; memNet: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
   const pairs: [string, number][] = [
-    ["Traffic↔CPU", p.trafficCpu], ["Traffic↔Memory", p.trafficMem], ["Traffic↔Disk", p.trafficDisk],
-    ["CPU↔Memory", p.cpuMem], ["CPU↔Disk", p.cpuDisk], ["Memory↔Disk", p.memDisk],
+    ["Traffic↔CPU", p.trafficCpu], ["Traffic↔Memory", p.trafficMem], ["Traffic↔Network I/O", p.trafficNet],
+    ["CPU↔Memory", p.cpuMem], ["CPU↔Network I/O", p.cpuNet], ["Memory↔Network I/O", p.memNet],
   ];
   pairs.forEach(([name, pcc]) => {
     if (pcc >= 0.7) ins.push({ severity: "warning", text: `${name} correlation is ${round(pcc)} (strong) — these resources move together. A spike will stress both simultaneously, compounding risk.` });
     else if (pcc >= 0.5) ins.push({ severity: "info", text: `${name} correlation is ${round(pcc)} — moderate coupling. Plan scaling changes together.` });
     else if (pcc < 0.3) ins.push({ severity: "good", text: `${name} correlation is ${round(pcc)} — weak. These resources respond independently, giving you more flexibility.` });
   });
-  const highCrossPairs = [["CPU↔Memory", p.cpuMem], ["CPU↔Disk", p.cpuDisk], ["Memory↔Disk", p.memDisk]].filter(([, v]) => (v as number) >= 0.7) as [string, number][];
+  const highCrossPairs = [["CPU↔Memory", p.cpuMem], ["CPU↔Network I/O", p.cpuNet], ["Memory↔Network I/O", p.memNet]].filter(([, v]) => (v as number) >= 0.7) as [string, number][];
   if (highCrossPairs.length) recs.push({ impact: "medium", text: `${highCrossPairs.map(([n]) => n).join(", ")} are tightly coupled. When you scale one, scale the other — they will saturate together.` });
-  const weakTrafficPairs = [["CPU", p.trafficCpu], ["Memory", p.trafficMem], ["Disk", p.trafficDisk]].filter(([, v]) => (v as number) < 0.3) as [string, number][];
+  const weakTrafficPairs = [["CPU", p.trafficCpu], ["Memory", p.trafficMem], ["Network I/O", p.trafficNet]].filter(([, v]) => (v as number) < 0.3) as [string, number][];
   if (weakTrafficPairs.length) recs.push({ impact: "high", text: `${weakTrafficPairs.map(([n]) => n).join(", ")} ${weakTrafficPairs.length > 1 ? "have" : "has"} weak traffic correlation — find what actually drives these resources (batch jobs, memory leaks, non-traffic workloads).` });
-  const avgPCC = (p.trafficCpu + p.trafficMem + p.trafficDisk) / 3;
-  const summary = `The Correlation Matrix tab is for Analytics Engineers and Capacity Architects who want to understand the coupling structure between resources and traffic across the host fleet. It shows Pearson Correlation Coefficients for every metric pair — Traffic↔CPU, Traffic↔Memory, Traffic↔Disk, and all cross-resource pairs — revealing both forecasting confidence and compound capacity risk. High traffic correlations (≥ 0.7) mean the traffic metric reliably predicts that resource's behavior; low values indicate other drivers dominate and forecasts carry wider uncertainty. High cross-resource correlations mean a traffic spike will stress multiple resources simultaneously, requiring coordinated scaling. Best practice: treat any pair with correlation ≥ 0.7 as "must scale together" — provisioning one without the other leaves the coupled resource as an unaddressed bottleneck. ${avgPCC >= 0.6 ? `Strong overall traffic correlation — the traffic metric reliably predicts infrastructure behavior. High cross-resource coupling means traffic spikes stress multiple resources simultaneously.` : avgPCC >= 0.4 ? `Moderate traffic correlation — forecasts are useful directional indicators. Review cross-resource pairs to understand compound stress patterns during traffic events.` : `Weak overall traffic correlation — the traffic metric may not capture actual workload patterns. Investigate non-traffic drivers and cross-resource relationships.`}`;
+  const avgPCC = (p.trafficCpu + p.trafficMem + p.trafficNet) / 3;
+  const summary = `The Correlation Matrix tab is for Analytics Engineers and Capacity Architects who want to understand the coupling structure between resources and traffic across the host fleet. It shows Pearson Correlation Coefficients for every metric pair — Traffic↔CPU, Traffic↔Memory, Traffic↔Network I/O, and all cross-resource pairs — revealing both forecasting confidence and compound capacity risk. High traffic correlations (≥ 0.7) mean the traffic metric reliably predicts that resource's behavior; low values indicate other drivers dominate and forecasts carry wider uncertainty. High cross-resource correlations mean a traffic spike will stress multiple resources simultaneously, requiring coordinated scaling. Best practice: treat any pair with correlation ≥ 0.7 as "must scale together" — provisioning one without the other leaves the coupled resource as an unaddressed bottleneck. ${avgPCC >= 0.6 ? `Strong overall traffic correlation — the traffic metric reliably predicts infrastructure behavior. High cross-resource coupling means traffic spikes stress multiple resources simultaneously.` : avgPCC >= 0.4 ? `Moderate traffic correlation — forecasts are useful directional indicators. Review cross-resource pairs to understand compound stress patterns during traffic events.` : `Weak overall traffic correlation — the traffic metric may not capture actual workload patterns. Investigate non-traffic drivers and cross-resource relationships.`}`;
   return { summary, insights: ins.slice(0, 6), recs: recs.slice(0, 3) };
 }
 
 function analyzeTrend(p: {
   cpuSlope: number; cpuVol: number; cpuStart: number; cpuEnd: number;
   memSlope: number; memVol: number; memStart: number; memEnd: number;
-  diskSlope: number; diskVol: number; diskStart: number; diskEnd: number;
+  netSlope: number; netVol: number; netStart: number; netEnd: number;
   trafficSlope: number; trafficVol: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
@@ -497,13 +498,13 @@ function analyzeTrend(p: {
   };
   trendCheck("CPU", p.cpuSlope, p.cpuVol, p.cpuStart, p.cpuEnd);
   trendCheck("Memory", p.memSlope, p.memVol, p.memStart, p.memEnd);
-  trendCheck("Disk", p.diskSlope, p.diskVol, p.diskStart, p.diskEnd);
-  const fastestResource = [["CPU", p.cpuSlope], ["Memory", p.memSlope], ["Disk", p.diskSlope]].reduce((max, cur) => (cur[1] as number) > (max[1] as number) ? cur : max) as [string, number];
+  trendCheck("Network I/O", p.netSlope, p.netVol, p.netStart, p.netEnd);
+  const fastestResource = [["CPU", p.cpuSlope], ["Memory", p.memSlope], ["Network I/O", p.netSlope]].reduce((max, cur) => (cur[1] as number) > (max[1] as number) ? cur : max) as [string, number];
   if ((fastestResource[1] as number) > 0.1) recs.push({ impact: "medium", text: `${fastestResource[0]} is growing fastest — it will hit capacity limits first if current trends continue. Prioritize it in the next capacity cycle.` });
   if (p.trafficSlope > 0.1) recs.push({ impact: "low", text: `Traffic itself is trending up — this is the root driver of resource growth. Validate with the traffic team whether this growth is sustained or seasonal.` });
   recs.push({ impact: "low", text: `Extend the timeframe in Filters to get a longer trend window — short windows can mislead if they capture a temporary spike or dip.` });
-  const anyRapid = [p.cpuSlope, p.memSlope, p.diskSlope].some(s => s > 0.5);
-  const allFlat = [p.cpuSlope, p.memSlope, p.diskSlope].every(s => Math.abs(s) <= 0.1);
+  const anyRapid = [p.cpuSlope, p.memSlope, p.netSlope].some(s => s > 0.5);
+  const allFlat = [p.cpuSlope, p.memSlope, p.netSlope].every(s => Math.abs(s) <= 0.1);
   const summary = `The Trend Analysis tab is designed for Capacity Strategists and Infrastructure Analysts who need to understand the directional trajectory of resource utilization over time, independent of any traffic scenario. It decomposes each resource's time series into a linear trend slope, smoothed start and end values, and residual volatility — giving you both the growth direction and the noise level around it. A positive slope indicates growing consumption that will eventually breach capacity; high residual volatility means the trend line understates actual peak risk during spikes. This tab is particularly valuable for distinguishing sustained organic growth (requiring procurement) from temporary anomalies (requiring monitoring). Extend the timeframe in Filters for a more robust slope estimate — short windows are easily dominated by single events. ${anyRapid ? `One or more resources are growing rapidly — at the current rate, capacity thresholds will be breached without intervention. Cross-reference with Saturation Countdown for time estimates.` : allFlat ? `All resource trends are flat over the analysis window — no significant growth detected. Capacity posture is stable; re-analyze periodically to catch emerging trends.` : `Resources show gradual upward trends — no immediate urgency, but the trajectory warrants monitoring. Extend the timeframe to validate whether the slope is sustained or noise.`}`;
   return { summary, insights: ins.slice(0, 6), recs: recs.slice(0, 3) };
 }
@@ -511,14 +512,14 @@ function analyzeTrend(p: {
 function analyzeCapacityReport(p: {
   cpuObsHigh: number; cpuFcHigh: number; cpuProv: number; cpuPCC: number;
   memObsHigh: number; memFcHigh: number; memProv: number; memPCC: number;
-  diskObsHigh: number; diskFcHigh: number; diskProv: number; diskPCC: number;
+  netObsHigh: number; netFcHigh: number; netProv: number; netPCC: number;
   under: number; over: number; optimal: number;
   atRisk30: number; warning90: number;
   alertViolations: number; trafficPct: number; provGoal: number; hostsAnalyzed: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
-  const worstFc = Math.max(p.cpuFcHigh, p.memFcHigh, p.diskFcHigh);
+  const worstFc = Math.max(p.cpuFcHigh, p.memFcHigh, p.netFcHigh);
   if (worstFc >= 90) ins.push({ severity: "critical", text: `At +${p.trafficPct}% traffic, at least one resource forecast exceeds 90% — fleet is at critical capacity risk.` });
   else if (worstFc >= 80) ins.push({ severity: "warning", text: `At +${p.trafficPct}% traffic, resources are entering the warning zone — plan capacity now.` });
   else ins.push({ severity: "good", text: `All resource forecasts below 80% at +${p.trafficPct}% — fleet capacity looks healthy.` });
@@ -534,8 +535,8 @@ function analyzeCapacityReport(p: {
 }
 
 function analyzeBaselines(p: {
-  baselines: { name: string; cpuHigh: number; memHigh: number; diskHigh: number }[];
-  cpuNow: number; memNow: number; diskNow: number;
+  baselines: { name: string; cpuHigh: number; memHigh: number; netHigh: number }[];
+  cpuNow: number; memNow: number; netNow: number;
 }): AIInsightsData {
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
@@ -545,15 +546,15 @@ function analyzeBaselines(p: {
   const latest = p.baselines[p.baselines.length - 1];
   const cpuDelta = p.cpuNow - latest.cpuHigh;
   const memDelta = p.memNow - latest.memHigh;
-  const diskDelta = p.diskNow - latest.diskHigh;
+  const netDelta = p.netNow - latest.netHigh;
   if (Math.abs(cpuDelta) > 10) ins.push({ severity: cpuDelta > 0 ? "warning" : "good", text: `CPU high has ${cpuDelta > 0 ? "increased" : "decreased"} by ${round(Math.abs(cpuDelta))}pp since baseline "${latest.name}".` });
   if (Math.abs(memDelta) > 10) ins.push({ severity: memDelta > 0 ? "warning" : "good", text: `Memory high has ${memDelta > 0 ? "increased" : "decreased"} by ${round(Math.abs(memDelta))}pp since baseline "${latest.name}".` });
-  if (Math.abs(diskDelta) > 10) ins.push({ severity: diskDelta > 0 ? "warning" : "good", text: `Disk high has ${diskDelta > 0 ? "increased" : "decreased"} by ${round(Math.abs(diskDelta))}pp since baseline "${latest.name}".` });
-  if (cpuDelta < 2 && memDelta < 2 && diskDelta < 2) ins.push({ severity: "good", text: `All resources are within 2pp of the latest baseline "${latest.name}" — no significant capacity drift detected.` });
+  if (Math.abs(netDelta) > 10) ins.push({ severity: netDelta > 0 ? "warning" : "good", text: `Network I/O high has ${netDelta > 0 ? "increased" : "decreased"} by ${round(Math.abs(netDelta))}pp since baseline "${latest.name}".` });
+  if (cpuDelta < 2 && memDelta < 2 && netDelta < 2) ins.push({ severity: "good", text: `All resources are within 2pp of the latest baseline "${latest.name}" — no significant capacity drift detected.` });
   if (p.baselines.length > 1) ins.push({ severity: "info", text: `${p.baselines.length} baselines saved. Compare across all of them to identify long-term capacity growth trends.` });
   if (cpuDelta > 10 || memDelta > 10) recs.push({ impact: "medium", text: `Significant drift from the last baseline suggests a real workload change. Validate whether this is expected (new deployments, traffic growth) or unexpected (leak, misconfiguration).` });
   recs.push({ impact: "low", text: `Save a new baseline after each significant infrastructure change (scale-out, migration, reconfig) to maintain an accurate history.` });
-  const maxDelta = Math.max(Math.abs(cpuDelta), Math.abs(memDelta), Math.abs(diskDelta));
+  const maxDelta = Math.max(Math.abs(cpuDelta), Math.abs(memDelta), Math.abs(netDelta));
   const summary = `The Baselines tab gives Platform Engineers and Capacity Managers a longitudinal drift detection capability — you save named snapshots of current resource highs and PCC values at any point in time, then compare future readings against them to detect capacity growth. This is most valuable after infrastructure changes (scale-outs, OS upgrades, new deployments) or at regular review intervals to verify consumption is growing at the expected rate. A significant drift (> 10pp from a recent baseline) is a signal to investigate whether the change is expected (traffic growth, new workloads) or unexpected (memory leak, runaway process, misconfiguration). Unlike the Trend Analysis tab, baselines persist across sessions and provide a long-term reference independent of the selected timeframe. ${maxDelta < 5 ? `Capacity is stable relative to the latest baseline "${latest.name}" — drift across all resources is under 5pp.` : maxDelta >= 15 ? `Significant capacity drift (${round(maxDelta)}pp) detected since baseline "${latest.name}" — investigate whether this is expected growth or an anomaly.` : `Moderate capacity drift since baseline "${latest.name}" — save updated baselines periodically to track the rate of change.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
 }
@@ -575,7 +576,7 @@ function analyzeAlertRules(p: {
     ins.push({ severity: "good", text: `No current violations — all hosts are within your defined thresholds.` });
   }
   if (p.violationCount > 0) recs.push({ impact: "high", text: `${p.violationCount} active violation${p.violationCount > 1 ? "s" : ""} — treat these as capacity incidents. Escalate to the team responsible for the affected hosts.` });
-  if (p.ruleCount < 3) recs.push({ impact: "low", text: `Consider adding more rules to cover all resources (CPU, Memory, Disk) and both observed and forecast values for comprehensive coverage.` });
+  if (p.ruleCount < 3) recs.push({ impact: "low", text: `Consider adding more rules to cover all resources (CPU, Memory, Network I/O) and both observed and forecast values for comprehensive coverage.` });
   recs.push({ impact: "low", text: `Alert rules evaluate in real-time against the current data. Adjust the traffic scenario slider to see which hosts would violate thresholds under different growth conditions.` });
   const summary = `The Alert Rules tab gives Capacity Engineers and On-Call SREs a configurable real-time rule engine for flagging hosts that breach defined capacity thresholds within this app. Rules evaluate against the current data and selected traffic scenario — making them scenario-aware unlike static monitoring thresholds in external observability tools. You can define rules against any metric column (Forecast CPU High, Observed Memory High, Provisioning, PCC) with a comparator and optional host-level scope. This tab is most useful for quick pre-event validation — "show me all hosts where Forecast CPU exceeds 90% at this traffic scenario" — and for establishing capacity-aware alerting posture during capacity reviews. Rules are session-persistent but not shared; for production alerting, implement equivalent rules in your Dynatrace metric events configuration. ${p.violationCount === 0 ? `All ${p.ruleCount} alert rule${p.ruleCount > 1 ? "s are" : " is"} green — no hosts currently violate your defined thresholds.` : `${p.violationCount} active violation${p.violationCount > 1 ? "s" : ""} across ${p.violationHosts.length} host${p.violationHosts.length > 1 ? "s" : ""} — these hosts are breaching your capacity thresholds and require immediate triage.`}`;
   return { summary, insights: ins.slice(0, 5), recs: recs.slice(0, 3) };
@@ -609,10 +610,10 @@ interface Baseline {
   timestamp: string;
   cpuHigh: number;
   memHigh: number;
-  diskHigh: number;
+  netHigh: number;
   cpuPCC: number;
   memPCC: number;
-  diskPCC: number;
+  netPCC: number;
 }
 
 const TILE_BORDER = "1px solid rgba(99, 130, 191, 0.25)";
@@ -673,6 +674,11 @@ function LoadingState() {
   );
 }
 
+function DTIWrapper({ buildPrompt }: { buildPrompt: () => { text: string; contextData: string } }) {
+  const { panel } = useDTIntelligence(buildPrompt);
+  return <>{panel}</>;
+}
+
 export const TrafficAnalyzer = () => {
   const [selectedHosts, setSelectedHosts] = useState<string[]>([]);
   const [selectedHostGroups, setSelectedHostGroups] = useState<string[]>([]);
@@ -690,7 +696,7 @@ export const TrafficAnalyzer = () => {
   const [tempTabConfig, setTempTabConfig] = useState<TabConfig[]>(DEFAULT_TAB_CONFIG);
   const [cpuColSizing, setCpuColSizing] = useState<Record<string, number>>({});
   const [memColSizing, setMemColSizing] = useState<Record<string, number>>({});
-  const [diskColSizing, setDiskColSizing] = useState<Record<string, number>>({});
+  const [netColSizing, setNetColSizing] = useState<Record<string, number>>({});
 
   // What-If Scenarios state
   const [scenarios, setScenarios] = useState<Scenario[]>([
@@ -713,6 +719,10 @@ export const TrafficAnalyzer = () => {
 
   // AI Insights state
   const [aiOpen, setAiOpen] = useState(false);
+  const [dtOpen, setDtOpen] = useState(false);
+  const [dtIntelligenceEnabled, setDtIntelligenceEnabled] = useState(() => {
+    try { return localStorage.getItem("tafi-dt-intelligence-enabled") === "true"; } catch { return false; }
+  });
   const [activeTabIndex, setActiveTabIndex] = useState(0);
   const visibleTabIds = useMemo(() => tabConfig.filter(tc => tc.visible).map(tc => tc.id), [tabConfig]);
   const activeTabKey = visibleTabIds[activeTabIndex] ?? "";
@@ -751,7 +761,7 @@ export const TrafficAnalyzer = () => {
   // Table queries with per-host PCC
   const cpuByHost = useDql({ query: cpuByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) });
   const memByHost = useDql({ query: memoryByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) });
-  const diskByHost = useDql({ query: diskByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) });
+  const netByHost = useDql({ query: networkByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) });
 
   // Analytics query
   const analyticsResult = useDql({ query: analyticsQuery(activeHosts, timeframeDays, trafficMetric) });
@@ -764,12 +774,12 @@ export const TrafficAnalyzer = () => {
   // Derived observed values
   const cpu = useMemo(() => metrics ? { low: metrics.cpuLow, avg: metrics.cpuMedian, high: metrics.cpuHigh, change: metrics.cpuChange } : { low: 0, avg: 0, high: 0, change: 0 }, [metrics]);
   const memory = useMemo(() => metrics ? { low: metrics.memLow, avg: metrics.memMedian, high: metrics.memHigh, change: metrics.memChange } : { low: 0, avg: 0, high: 0, change: 0 }, [metrics]);
-  const disk = useMemo(() => metrics ? { low: metrics.diskLow, avg: metrics.diskMedian, high: metrics.diskHigh, change: metrics.diskChange } : { low: 0, avg: 0, high: 0, change: 0 }, [metrics]);
+  const net = useMemo(() => metrics ? { low: metrics.netLow, avg: metrics.netMedian, high: metrics.netHigh, change: metrics.netChange } : { low: 0, avg: 0, high: 0, change: 0 }, [metrics]);
   const traffic = useMemo(() => metrics ? { median: metrics.trafficMedian, low: metrics.trafficLow, high: metrics.trafficHigh, change: metrics.trafficChange } : { median: 0, low: 0, high: 0, change: 0 }, [metrics]);
 
   const cpuPCC = metrics?.cpuPCC ?? 0;
   const memPCC = metrics?.memPCC ?? 0;
-  const diskPCC = metrics?.diskPCC ?? 0;
+  const netPCC = metrics?.netPCC ?? 0;
 
   // Parse analytics data
   const analytics: AnalyticsData | null = useMemo(() => parseAnalytics(analyticsResult.data?.records), [analyticsResult.data]);
@@ -789,10 +799,10 @@ export const TrafficAnalyzer = () => {
         cv: safeDiv(analytics.mem.stdDev, analytics.mem.mean),
         elasticity: safeDiv(metrics.memChange, metrics.trafficChange),
       },
-      disk: {
-        rSquared: analytics.disk.pcc * analytics.disk.pcc,
-        cv: safeDiv(analytics.disk.stdDev, analytics.disk.mean),
-        elasticity: safeDiv(metrics.diskChange, metrics.trafficChange),
+      net: {
+        rSquared: analytics.net.pcc * analytics.net.pcc,
+        cv: safeDiv(analytics.net.stdDev, analytics.net.mean),
+        elasticity: safeDiv(metrics.netChange, metrics.trafficChange),
       },
       traffic: {
         cv: safeDiv(analytics.traffic.stdDev, analytics.traffic.mean),
@@ -803,12 +813,12 @@ export const TrafficAnalyzer = () => {
   // Forecasted values (with PCC)
   const cpuForecast = useMemo(() => forecast(cpu, trafficChangePercent, traffic.change, cpuPCC), [cpu, trafficChangePercent, traffic.change, cpuPCC]);
   const memForecast = useMemo(() => forecast(memory, trafficChangePercent, traffic.change, memPCC), [memory, trafficChangePercent, traffic.change, memPCC]);
-  const diskForecast = useMemo(() => forecast(disk, trafficChangePercent, traffic.change, diskPCC), [disk, trafficChangePercent, traffic.change, diskPCC]);
+  const netForecast = useMemo(() => forecast(net, trafficChangePercent, traffic.change, netPCC), [net, trafficChangePercent, traffic.change, netPCC]);
 
   // Provisioning (PCC-weighted)
   const cpuProvisioning = provisionGoal - cpuForecast.high * cpuPCC;
   const memProvisioning = provisionGoal - memForecast.high * memPCC;
-  const diskProvisioning = provisionGoal - diskForecast.high * diskPCC;
+  const netProvisioning = provisionGoal - netForecast.high * netPCC;
 
 
 
@@ -831,14 +841,14 @@ export const TrafficAnalyzer = () => {
     { category: "Forecast High", value: round(memForecast.high), color: getResourceColor(memForecast.high) },
   ], [memory, memForecast]);
 
-  const diskBarData = useMemo(() => [
-    { category: "Observed Low", value: round(disk.low), color: "#134FC9" },
-    { category: "Observed Average", value: round(disk.avg), color: "#134FC9" },
-    { category: "Observed High", value: round(disk.high), color: "#134FC9" },
-    { category: "Forecast Low", value: round(diskForecast.low), color: getResourceColor(diskForecast.low) },
-    { category: "Forecast Average", value: round(diskForecast.avg), color: getResourceColor(diskForecast.avg) },
-    { category: "Forecast High", value: round(diskForecast.high), color: getResourceColor(diskForecast.high) },
-  ], [disk, diskForecast]);
+  const netBarData = useMemo(() => [
+    { category: "Observed Low", value: round(net.low), color: "#134FC9" },
+    { category: "Observed Average", value: round(net.avg), color: "#134FC9" },
+    { category: "Observed High", value: round(net.high), color: "#134FC9" },
+    { category: "Forecast Low", value: round(netForecast.low), color: getResourceColor(netForecast.low) },
+    { category: "Forecast Average", value: round(netForecast.avg), color: getResourceColor(netForecast.avg) },
+    { category: "Forecast High", value: round(netForecast.high), color: getResourceColor(netForecast.high) },
+  ], [net, netForecast]);
 
   // Table data with PCC-based forecasted columns
   const cpuTableData = useMemo(() => {
@@ -861,15 +871,15 @@ export const TrafficAnalyzer = () => {
     });
   }, [memByHost.data, trafficChangePercent, traffic.change, metrics, provisionGoal]);
 
-  const diskTableData = useMemo(() => {
-    if (!diskByHost.data?.records || !metrics) return [];
-    return diskByHost.data.records.map((r) => {
+  const netTableData = useMemo(() => {
+    if (!netByHost.data?.records || !metrics) return [];
+    return netByHost.data.records.map((r) => {
       const pcc = num(r["Pearson Correlation Coefficient"]);
-      const obs = { low: num(r["Observed Disk Free Low"]), avg: num(r["Observed Disk Free Avg"]), high: num(r["Observed Disk Free High"]), change: num(r["diskFree.PercentChange"]) };
+      const obs = { low: num(r["Observed Net I/O Low"]), avg: num(r["Observed Net I/O Avg"]), high: num(r["Observed Net I/O High"]), change: num(r["netBytes.PercentChange"]) };
       const fc = forecastForHost(obs, trafficChangePercent, traffic.change, pcc);
-      return { "Host Name": r["Host Name"] as string, "PCC": round(pcc), "Observed Disk Free Low": round(obs.low), "Observed Disk Free Avg": round(obs.avg), "Observed Disk Free High": round(obs.high), "Forecast Disk Free Low": round(fc.low), "Forecast Disk Free Avg": round(fc.avg), "Forecast Disk Free High": round(fc.high), Provisioning: round(provisionGoal - fc.high) };
+      return { "Host Name": r["Host Name"] as string, "PCC": round(pcc), "Observed Net I/O Low": round(obs.low), "Observed Net I/O Avg": round(obs.avg), "Observed Net I/O High": round(obs.high), "Forecast Net I/O Low": round(fc.low), "Forecast Net I/O Avg": round(fc.avg), "Forecast Net I/O High": round(fc.high), Provisioning: round(provisionGoal - fc.high) };
     });
-  }, [diskByHost.data, trafficChangePercent, traffic.change, metrics, provisionGoal]);
+  }, [netByHost.data, trafficChangePercent, traffic.change, metrics, provisionGoal]);
 
   const handleSaveSettings = () => {
     setTopN(tempTopN);
@@ -886,18 +896,18 @@ export const TrafficAnalyzer = () => {
     if (!cpuTableData.length) return [];
     const cpuMap = new Map(cpuTableData.map((r) => [r["Host Name"], r]));
     const memMap = new Map(memTableData.map((r) => [r["Host Name"], r]));
-    const diskMap = new Map(diskTableData.map((r) => [r["Host Name"], r]));
-    const hosts = Array.from(new Set([...cpuMap.keys(), ...memMap.keys(), ...diskMap.keys()]));
+    const netMap = new Map(netTableData.map((r) => [r["Host Name"], r]));
+    const hosts = Array.from(new Set([...cpuMap.keys(), ...memMap.keys(), ...netMap.keys()]));
     return hosts.map((h) => {
       const c = cpuMap.get(h);
       const m = memMap.get(h);
-      const d = diskMap.get(h);
+      const d = netMap.get(h);
       const cpuCurrent = c ? c["Observed CPU High"] : 0;
       const cpuFc = c ? c["Forecast CPU High"] : 0;
       const memCurrent = m ? m["Observed MEM High"] : 0;
       const memFc = m ? m["Forecast MEM High"] : 0;
-      const diskCurrent = d ? d["Observed Disk Free High"] : 0;
-      const diskFc = d ? d["Forecast Disk Free High"] : 0;
+      const netCurrent = d ? d["Observed Net I/O High"] : 0;
+      const netFc = d ? d["Forecast Net I/O High"] : 0;
       const daysToSat = (current: number, fc: number) => {
         if (fc <= current || fc <= 0) return Infinity;
         const ratePerDay = (fc - current) / (timeframeDays || 7);
@@ -906,21 +916,21 @@ export const TrafficAnalyzer = () => {
       };
       const cpuDays = daysToSat(cpuCurrent, cpuFc);
       const memDays = daysToSat(memCurrent, memFc);
-      const diskDays = daysToSat(diskCurrent, diskFc);
-      const minDays = Math.min(cpuDays, memDays, diskDays);
+      const netDays = daysToSat(netCurrent, netFc);
+      const minDays = Math.min(cpuDays, memDays, netDays);
       return {
         "Host Name": h,
         "CPU Current (%)": cpuCurrent,
         "CPU Days to Saturation": cpuDays === Infinity ? "—" : cpuDays,
         "MEM Current (%)": memCurrent,
         "MEM Days to Saturation": memDays === Infinity ? "—" : memDays,
-        "Disk Current (%)": diskCurrent,
-        "Disk Days to Saturation": diskDays === Infinity ? "—" : diskDays,
+        "Net I/O Current (%)": netCurrent,
+        "Net I/O Days to Saturation": netDays === Infinity ? "—" : netDays,
         "Earliest Saturation": minDays === Infinity ? "—" : `${minDays}d`,
         _minDays: minDays,
       };
     }).sort((a, b) => (a._minDays === Infinity ? 999999 : a._minDays) - (b._minDays === Infinity ? 999999 : b._minDays));
-  }, [cpuTableData, memTableData, diskTableData, provisionGoal, timeframeDays]);
+  }, [cpuTableData, memTableData, netTableData, provisionGoal, timeframeDays]);
 
   // --- What-If Scenarios ---
   const scenarioResults = useMemo(() => {
@@ -928,7 +938,7 @@ export const TrafficAnalyzer = () => {
     return scenarios.map((s) => {
       const cf = forecast(cpu, s.trafficPercent, traffic.change, cpuPCC);
       const mf = forecast(memory, s.trafficPercent, traffic.change, memPCC);
-      const df = forecast(disk, s.trafficPercent, traffic.change, diskPCC);
+      const nf = forecast(net, s.trafficPercent, traffic.change, netPCC);
       return {
         Scenario: s.name,
         "Traffic %": s.trafficPercent,
@@ -936,11 +946,11 @@ export const TrafficAnalyzer = () => {
         "CPU Prov.": round(provisionGoal - cf.high * cpuPCC),
         "MEM High": round(mf.high),
         "MEM Prov.": round(provisionGoal - mf.high * memPCC),
-        "Disk High": round(df.high),
-        "Disk Prov.": round(provisionGoal - df.high * diskPCC),
+        "Net I/O High": round(nf.high),
+        "Net I/O Prov.": round(provisionGoal - nf.high * netPCC),
       };
     });
-  }, [scenarios, metrics, cpu, memory, disk, traffic.change, cpuPCC, memPCC, diskPCC, provisionGoal]);
+  }, [scenarios, metrics, cpu, memory, net, traffic.change, cpuPCC, memPCC, netPCC, provisionGoal]);
 
   const addScenario = useCallback(() => {
     if (!newScenarioName.trim()) return;
@@ -990,15 +1000,15 @@ export const TrafficAnalyzer = () => {
   const correlationMatrix = useMemo(() => {
     if (!analytics) return null;
     const cpuMem = computePCC(analytics.cpuArr, analytics.memArr);
-    const cpuDisk = computePCC(analytics.cpuArr, analytics.diskArr);
-    const memDisk = computePCC(analytics.memArr, analytics.diskArr);
+    const cpuNet = computePCC(analytics.cpuArr, analytics.netArr);
+    const memNet = computePCC(analytics.memArr, analytics.netArr);
     return {
       trafficCpu: analytics.cpu.pcc,
       trafficMem: analytics.mem.pcc,
-      trafficDisk: analytics.disk.pcc,
+      trafficNet: analytics.net.pcc,
       cpuMem,
-      cpuDisk,
-      memDisk,
+      cpuNet,
+      memNet,
     };
   }, [analytics]);
 
@@ -1026,7 +1036,7 @@ export const TrafficAnalyzer = () => {
     return {
       cpu: decompose(analytics.cpuArr),
       mem: decompose(analytics.memArr),
-      disk: decompose(analytics.diskArr),
+      net: decompose(analytics.netArr),
       traffic: decompose(analytics.trafficArr),
     };
   }, [analytics]);
@@ -1042,16 +1052,16 @@ export const TrafficAnalyzer = () => {
     const allHosts = cpuTableData.map((r) => r["Host Name"]);
     const cpuMap = new Map(cpuTableData.map((r) => [r["Host Name"], r]));
     const memMap = new Map(memTableData.map((r) => [r["Host Name"], r]));
-    const diskMap = new Map(diskTableData.map((r) => [r["Host Name"], r]));
+    const netMap = new Map(netTableData.map((r) => [r["Host Name"], r]));
     for (const rule of alertRules) {
       for (const host of allHosts) {
         const c = cpuMap.get(host);
         const m = memMap.get(host);
-        const d = diskMap.get(host);
+        const d = netMap.get(host);
         let value = 0;
         if (rule.metric === "Forecast CPU High") value = c ? c["Forecast CPU High"] : 0;
         else if (rule.metric === "Forecast MEM High") value = m ? m["Forecast MEM High"] : 0;
-        else if (rule.metric === "Forecast Disk High") value = d ? d["Forecast Disk Free High"] : 0;
+        else if (rule.metric === "Forecast Net I/O High") value = d ? d["Forecast Net I/O High"] : 0;
         else if (rule.metric === "Observed CPU High") value = c ? c["Observed CPU High"] : 0;
         else if (rule.metric === "Observed MEM High") value = m ? m["Observed MEM High"] : 0;
         let triggered = false;
@@ -1062,18 +1072,18 @@ export const TrafficAnalyzer = () => {
       }
     }
     return violations;
-  }, [alertRules, cpuTableData, memTableData, diskTableData]);
+  }, [alertRules, cpuTableData, memTableData, netTableData]);
 
   // --- Baselines ---
   const saveBaseline = useCallback(() => {
     if (!metrics || !baselineName.trim()) return;
     setBaselines((prev) => [...prev, {
       id: Date.now(), name: baselineName.trim(), timestamp: new Date().toLocaleString(),
-      cpuHigh: round(cpu.high), memHigh: round(memory.high), diskHigh: round(disk.high),
-      cpuPCC: round(cpuPCC), memPCC: round(memPCC), diskPCC: round(diskPCC),
+      cpuHigh: round(cpu.high), memHigh: round(memory.high), netHigh: round(net.high),
+      cpuPCC: round(cpuPCC), memPCC: round(memPCC), netPCC: round(netPCC),
     }]);
     setBaselineName("");
-  }, [baselineName, metrics, cpu.high, memory.high, disk.high, cpuPCC, memPCC, diskPCC]);
+  }, [baselineName, metrics, cpu.high, memory.high, net.high, cpuPCC, memPCC, netPCC]);
 
   // --- Analytics Exec Summaries ---
   const execSummaries = useMemo(() => {
@@ -1117,28 +1127,28 @@ export const TrafficAnalyzer = () => {
       correlation: {
         cpu: pccDesc(analytics.cpu.pcc, "CPU"),
         mem: pccDesc(analytics.mem.pcc, "Memory"),
-        disk: pccDesc(analytics.disk.pcc, "Disk"),
+        net: pccDesc(analytics.net.pcc, "Network I/O"),
       },
       rSquared: {
         cpu: r2Desc(analyticsExtras.cpu.rSquared, "CPU"),
         mem: r2Desc(analyticsExtras.mem.rSquared, "Memory"),
-        disk: r2Desc(analyticsExtras.disk.rSquared, "Disk"),
+        net: r2Desc(analyticsExtras.net.rSquared, "Network I/O"),
       },
       elasticity: {
         cpu: elastDesc(analyticsExtras.cpu.elasticity, "CPU"),
         mem: elastDesc(analyticsExtras.mem.elasticity, "Memory"),
-        disk: elastDesc(analyticsExtras.disk.elasticity, "Disk"),
+        net: elastDesc(analyticsExtras.net.elasticity, "Network I/O"),
       },
       lag: {
         cpu: lagDesc(analytics.cpu.pcc, analytics.cpu.lagPCC15m, analytics.cpu.lagPCC30m, analytics.cpu.lagPCC1h, "CPU"),
         mem: lagDesc(analytics.mem.pcc, analytics.mem.lagPCC15m, analytics.mem.lagPCC30m, analytics.mem.lagPCC1h, "Memory"),
-        disk: lagDesc(analytics.disk.pcc, analytics.disk.lagPCC15m, analytics.disk.lagPCC30m, analytics.disk.lagPCC1h, "Disk"),
+        net: lagDesc(analytics.net.pcc, analytics.net.lagPCC15m, analytics.net.lagPCC30m, analytics.net.lagPCC1h, "Network I/O"),
       },
       distribution: {
         traffic: distDesc(analytics.traffic as any, analyticsExtras.traffic.cv, "Traffic"),
         cpu: distDesc(analytics.cpu, analyticsExtras.cpu.cv, "CPU"),
         mem: distDesc(analytics.mem, analyticsExtras.mem.cv, "Memory"),
-        disk: distDesc(analytics.disk, analyticsExtras.disk.cv, "Disk"),
+        net: distDesc(analytics.net, analyticsExtras.net.cv, "Network I/O"),
       },
     };
   }, [analytics, analyticsExtras, metrics]);
@@ -1148,23 +1158,23 @@ export const TrafficAnalyzer = () => {
     if (!aiOpen || !activeTabKey) return null;
     switch (activeTabKey) {
       case "overview":
-        return analyzeOverview({ cpuFcHigh: cpuForecast.high, memFcHigh: memForecast.high, diskFcHigh: diskForecast.high, cpuProv: cpuProvisioning, memProv: memProvisioning, diskProv: diskProvisioning, cpuPCC, memPCC, diskPCC, provGoal: provisionGoal, trafficPct: trafficChangePercent, cpuChange: cpu.change, memChange: memory.change, diskChange: disk.change });
+        return analyzeOverview({ cpuFcHigh: cpuForecast.high, memFcHigh: memForecast.high, netFcHigh: netForecast.high, cpuProv: cpuProvisioning, memProv: memProvisioning, netProv: netProvisioning, cpuPCC, memPCC, netPCC, provGoal: provisionGoal, trafficPct: trafficChangePercent, cpuChange: cpu.change, memChange: memory.change, netChange: net.change });
       case "forecast-breakdown":
-        return analyzeForecastBreakdown({ cpuObsHigh: cpu.high, cpuFcHigh: cpuForecast.high, cpuFcPct: cpuForecast.percentChange, memObsHigh: memory.high, memFcHigh: memForecast.high, memFcPct: memForecast.percentChange, diskObsHigh: disk.high, diskFcHigh: diskForecast.high, diskFcPct: diskForecast.percentChange });
+        return analyzeForecastBreakdown({ cpuObsHigh: cpu.high, cpuFcHigh: cpuForecast.high, cpuFcPct: cpuForecast.percentChange, memObsHigh: memory.high, memFcHigh: memForecast.high, memFcPct: memForecast.percentChange, netObsHigh: net.high, netFcHigh: netForecast.high, netFcPct: netForecast.percentChange });
       case "metrics-observed":
-        return analyzeMetricsObserved({ cpuLow: cpu.low, cpuAvg: cpu.avg, cpuHigh: cpu.high, cpuChange: cpu.change, memLow: memory.low, memAvg: memory.avg, memHigh: memory.high, memChange: memory.change, diskLow: disk.low, diskAvg: disk.avg, diskHigh: disk.high, diskChange: disk.change, trafficChange: traffic.change });
+        return analyzeMetricsObserved({ cpuLow: cpu.low, cpuAvg: cpu.avg, cpuHigh: cpu.high, cpuChange: cpu.change, memLow: memory.low, memAvg: memory.avg, memHigh: memory.high, memChange: memory.change, netLow: net.low, netAvg: net.avg, netHigh: net.high, netChange: net.change, trafficChange: traffic.change });
       case "metrics-forecast":
-        return analyzeMetricsForecast({ cpuFcLow: cpuForecast.low, cpuFcAvg: cpuForecast.avg, cpuFcHigh: cpuForecast.high, cpuFcPct: cpuForecast.percentChange, memFcLow: memForecast.low, memFcAvg: memForecast.avg, memFcHigh: memForecast.high, memFcPct: memForecast.percentChange, diskFcLow: diskForecast.low, diskFcAvg: diskForecast.avg, diskFcHigh: diskForecast.high, diskFcPct: diskForecast.percentChange, trafficPct: trafficChangePercent });
+        return analyzeMetricsForecast({ cpuFcLow: cpuForecast.low, cpuFcAvg: cpuForecast.avg, cpuFcHigh: cpuForecast.high, cpuFcPct: cpuForecast.percentChange, memFcLow: memForecast.low, memFcAvg: memForecast.avg, memFcHigh: memForecast.high, memFcPct: memForecast.percentChange, netFcLow: netForecast.low, netFcAvg: netForecast.avg, netFcHigh: netForecast.high, netFcPct: netForecast.percentChange, trafficPct: trafficChangePercent });
       case "top-cpu":
         return analyzeTopHosts({ resource: "CPU", tableData: cpuTableData as any[], fcHighKey: "Forecast CPU High", obsHighKey: "Observed CPU High" });
       case "top-memory":
         return analyzeTopHosts({ resource: "Memory", tableData: memTableData as any[], fcHighKey: "Forecast MEM High", obsHighKey: "Observed MEM High" });
       case "top-disk":
-        return analyzeTopHosts({ resource: "Disk", tableData: diskTableData as any[], fcHighKey: "Forecast Disk Free High", obsHighKey: "Observed Disk Free High" });
+        return analyzeTopHosts({ resource: "Network I/O", tableData: netTableData as any[], fcHighKey: "Forecast Net I/O High", obsHighKey: "Observed Net I/O High" });
       case "analytics": {
         if (!analytics || !analyticsExtras) return null;
         const lagBest = (pcc0: number, pcc15: number, pcc30: number, pcc1h: number) => { const m = Math.max(pcc0, pcc15, pcc30, pcc1h); return m === pcc0 ? "0m" : m === pcc15 ? "15m" : m === pcc30 ? "30m" : "1h"; };
-        return analyzeAnalytics({ cpuPCC: analytics.cpu.pcc, memPCC: analytics.mem.pcc, diskPCC: analytics.disk.pcc, cpuR2: analyticsExtras.cpu.rSquared, memR2: analyticsExtras.mem.rSquared, diskR2: analyticsExtras.disk.rSquared, cpuElast: analyticsExtras.cpu.elasticity, memElast: analyticsExtras.mem.elasticity, diskElast: analyticsExtras.disk.elasticity, cpuLagBest: lagBest(analytics.cpu.pcc, analytics.cpu.lagPCC15m, analytics.cpu.lagPCC30m, analytics.cpu.lagPCC1h), memLagBest: lagBest(analytics.mem.pcc, analytics.mem.lagPCC15m, analytics.mem.lagPCC30m, analytics.mem.lagPCC1h), diskLagBest: lagBest(analytics.disk.pcc, analytics.disk.lagPCC15m, analytics.disk.lagPCC30m, analytics.disk.lagPCC1h), cpuCV: analyticsExtras.cpu.cv, memCV: analyticsExtras.mem.cv, diskCV: analyticsExtras.disk.cv, cpuP99: analytics.cpu.p99, memP99: analytics.mem.p99, diskP99: analytics.disk.p99 });
+        return analyzeAnalytics({ cpuPCC: analytics.cpu.pcc, memPCC: analytics.mem.pcc, netPCC: analytics.net.pcc, cpuR2: analyticsExtras.cpu.rSquared, memR2: analyticsExtras.mem.rSquared, netR2: analyticsExtras.net.rSquared, cpuElast: analyticsExtras.cpu.elasticity, memElast: analyticsExtras.mem.elasticity, netElast: analyticsExtras.net.elasticity, cpuLagBest: lagBest(analytics.cpu.pcc, analytics.cpu.lagPCC15m, analytics.cpu.lagPCC30m, analytics.cpu.lagPCC1h), memLagBest: lagBest(analytics.mem.pcc, analytics.mem.lagPCC15m, analytics.mem.lagPCC30m, analytics.mem.lagPCC1h), netLagBest: lagBest(analytics.net.pcc, analytics.net.lagPCC15m, analytics.net.lagPCC30m, analytics.net.lagPCC1h), cpuCV: analyticsExtras.cpu.cv, memCV: analyticsExtras.mem.cv, netCV: analyticsExtras.net.cv, cpuP99: analytics.cpu.p99, memP99: analytics.mem.p99, netP99: analytics.net.p99 });
       }
       case "saturation": {
         const numericDays = saturationData.map(r => r._minDays === Infinity ? Infinity : (r._minDays as number));
@@ -1175,7 +1185,7 @@ export const TrafficAnalyzer = () => {
         return analyzeSaturation({ atRisk, warning, healthy, total: saturationData.length, earliestDays: earliest, provGoal: provisionGoal });
       }
       case "what-if":
-        return analyzeWhatIf({ scenarios: scenarioResults.map(s => ({ name: s.Scenario, trafficPct: s["Traffic %"], cpuHigh: s["CPU High"], memHigh: s["MEM High"], diskHigh: s["Disk High"], cpuProv: s["CPU Prov."], memProv: s["MEM Prov."], diskProv: s["Disk Prov."] })) });
+        return analyzeWhatIf({ scenarios: scenarioResults.map(s => ({ name: s.Scenario, trafficPct: s["Traffic %"], cpuHigh: s["CPU High"], memHigh: s["MEM High"], netHigh: s["Net I/O High"], cpuProv: s["CPU Prov."], memProv: s["MEM Prov."], netProv: s["Net I/O Prov."] })) });
       case "right-sizing": {
         const under = rightSizingData.filter(r => r.Status === "Under-Provisioned").length;
         const over = rightSizingData.filter(r => r.Status === "Over-Provisioned").length;
@@ -1191,17 +1201,17 @@ export const TrafficAnalyzer = () => {
       case "correlation-matrix":
         return correlationMatrix ? analyzeCorrelationMatrix(correlationMatrix) : null;
       case "trend-analysis":
-        return trendData ? analyzeTrend({ cpuSlope: trendData.cpu.trendSlope, cpuVol: trendData.cpu.residualStd, cpuStart: trendData.cpu.trendStart, cpuEnd: trendData.cpu.trendEnd, memSlope: trendData.mem.trendSlope, memVol: trendData.mem.residualStd, memStart: trendData.mem.trendStart, memEnd: trendData.mem.trendEnd, diskSlope: trendData.disk.trendSlope, diskVol: trendData.disk.residualStd, diskStart: trendData.disk.trendStart, diskEnd: trendData.disk.trendEnd, trafficSlope: trendData.traffic.trendSlope, trafficVol: trendData.traffic.residualStd }) : null;
+        return trendData ? analyzeTrend({ cpuSlope: trendData.cpu.trendSlope, cpuVol: trendData.cpu.residualStd, cpuStart: trendData.cpu.trendStart, cpuEnd: trendData.cpu.trendEnd, memSlope: trendData.mem.trendSlope, memVol: trendData.mem.residualStd, memStart: trendData.mem.trendStart, memEnd: trendData.mem.trendEnd, netSlope: trendData.net.trendSlope, netVol: trendData.net.residualStd, netStart: trendData.net.trendStart, netEnd: trendData.net.trendEnd, trafficSlope: trendData.traffic.trendSlope, trafficVol: trendData.traffic.residualStd }) : null;
       case "capacity-report": {
         const under = rightSizingData.filter(r => r.Status === "Under-Provisioned").length;
         const over = rightSizingData.filter(r => r.Status === "Over-Provisioned").length;
         const optimal = rightSizingData.filter(r => r.Status === "Optimal").length;
         const atRisk30 = saturationData.filter(r => r._minDays !== Infinity && (r._minDays as number) <= 30).length;
         const warning90 = saturationData.filter(r => r._minDays !== Infinity && (r._minDays as number) > 30 && (r._minDays as number) <= 90).length;
-        return analyzeCapacityReport({ cpuObsHigh: cpu.high, cpuFcHigh: cpuForecast.high, cpuProv: cpuProvisioning, cpuPCC, memObsHigh: memory.high, memFcHigh: memForecast.high, memProv: memProvisioning, memPCC, diskObsHigh: disk.high, diskFcHigh: diskForecast.high, diskProv: diskProvisioning, diskPCC, under, over, optimal, atRisk30, warning90, alertViolations: alertViolations.length, trafficPct: trafficChangePercent, provGoal: provisionGoal, hostsAnalyzed: activeHosts.length });
+        return analyzeCapacityReport({ cpuObsHigh: cpu.high, cpuFcHigh: cpuForecast.high, cpuProv: cpuProvisioning, cpuPCC, memObsHigh: memory.high, memFcHigh: memForecast.high, memProv: memProvisioning, memPCC, netObsHigh: net.high, netFcHigh: netForecast.high, netProv: netProvisioning, netPCC, under, over, optimal, atRisk30, warning90, alertViolations: alertViolations.length, trafficPct: trafficChangePercent, provGoal: provisionGoal, hostsAnalyzed: activeHosts.length });
       }
       case "baselines":
-        return analyzeBaselines({ baselines: baselines.map(b => ({ name: b.name, cpuHigh: b.cpuHigh, memHigh: b.memHigh, diskHigh: b.diskHigh })), cpuNow: cpu.high, memNow: memory.high, diskNow: disk.high });
+        return analyzeBaselines({ baselines: baselines.map(b => ({ name: b.name, cpuHigh: b.cpuHigh, memHigh: b.memHigh, netHigh: b.netHigh })), cpuNow: cpu.high, memNow: memory.high, netNow: net.high });
       case "alert-rules": {
         const violationHosts = [...new Set(alertViolations.map(v => v.host))];
         const affectedResources = [...new Set(alertRules.map(r => r.metric.replace("Forecast ", "").replace("Observed ", "").replace(" High", "")))];
@@ -1209,7 +1219,7 @@ export const TrafficAnalyzer = () => {
       }
       default: return null;
     }
-  }, [aiOpen, activeTabKey, cpuForecast, memForecast, diskForecast, cpuProvisioning, memProvisioning, diskProvisioning, cpuPCC, memPCC, diskPCC, provisionGoal, trafficChangePercent, cpu, memory, disk, traffic, cpuTableData, memTableData, diskTableData, analytics, analyticsExtras, saturationData, scenarioResults, rightSizingData, heatmapData, correlationMatrix, trendData, baselines, alertRules, alertViolations, activeHosts.length]);
+  }, [aiOpen, activeTabKey, cpuForecast, memForecast, netForecast, cpuProvisioning, memProvisioning, netProvisioning, cpuPCC, memPCC, netPCC, provisionGoal, trafficChangePercent, cpu, memory, net, traffic, cpuTableData, memTableData, netTableData, analytics, analyticsExtras, saturationData, scenarioResults, rightSizingData, heatmapData, correlationMatrix, trendData, baselines, alertRules, alertViolations, activeHosts.length]);
 
   const aiPanel = aiOpen && aiData ? <AIInsightsPanel key={activeTabKey} data={aiData} onClose={() => setAiOpen(false)} /> : null;
 
@@ -1237,19 +1247,121 @@ export const TrafficAnalyzer = () => {
     { id: "prov", header: "Provisioning", accessor: "Provisioning", columnType: "number" as const, thresholds: PROVISIONING_THRESHOLDS },
   ], []);
 
-  const diskColumns = useMemo(() => [
+  const netColumns = useMemo(() => [
     { id: "hostName", header: "Host Name", accessor: "Host Name" },
     { id: "pcc", header: "PCC", accessor: "PCC", columnType: "number" as const, thresholds: pccThresholds("PCC") },
-    { id: "obsLow", header: "Observed Disk Free Low", accessor: "Observed Disk Free Low", columnType: "number" as const, thresholds: resourceThresholds("Observed Disk Free Low") },
-    { id: "obsAvg", header: "Observed Disk Free Avg", accessor: "Observed Disk Free Avg", columnType: "number" as const, thresholds: resourceThresholds("Observed Disk Free Avg") },
-    { id: "obsHigh", header: "Observed Disk Free High", accessor: "Observed Disk Free High", columnType: "number" as const, thresholds: resourceThresholds("Observed Disk Free High") },
-    { id: "fcLow", header: "Forecast Disk Free Low", accessor: "Forecast Disk Free Low", columnType: "number" as const, thresholds: resourceThresholds("Forecast Disk Free Low") },
-    { id: "fcAvg", header: "Forecast Disk Free Avg", accessor: "Forecast Disk Free Avg", columnType: "number" as const, thresholds: resourceThresholds("Forecast Disk Free Avg") },
-    { id: "fcHigh", header: "Forecast Disk Free High", accessor: "Forecast Disk Free High", columnType: "number" as const, thresholds: resourceThresholds("Forecast Disk Free High") },
+    { id: "obsLow", header: "Observed Net I/O Low", accessor: "Observed Net I/O Low", columnType: "number" as const, thresholds: resourceThresholds("Observed Net I/O Low") },
+    { id: "obsAvg", header: "Observed Net I/O Avg", accessor: "Observed Net I/O Avg", columnType: "number" as const, thresholds: resourceThresholds("Observed Net I/O Avg") },
+    { id: "obsHigh", header: "Observed Net I/O High", accessor: "Observed Net I/O High", columnType: "number" as const, thresholds: resourceThresholds("Observed Net I/O High") },
+    { id: "fcLow", header: "Forecast Net I/O Low", accessor: "Forecast Net I/O Low", columnType: "number" as const, thresholds: resourceThresholds("Forecast Net I/O Low") },
+    { id: "fcAvg", header: "Forecast Net I/O Avg", accessor: "Forecast Net I/O Avg", columnType: "number" as const, thresholds: resourceThresholds("Forecast Net I/O Avg") },
+    { id: "fcHigh", header: "Forecast Net I/O High", accessor: "Forecast Net I/O High", columnType: "number" as const, thresholds: resourceThresholds("Forecast Net I/O High") },
     { id: "prov", header: "Provisioning", accessor: "Provisioning", columnType: "number" as const, thresholds: PROVISIONING_THRESHOLDS },
   ], []);
 
+  const buildDTPrompt = useCallback((): { text: string; contextData: string } => {
+    const pct = (v: number | null | undefined) => v != null ? v.toFixed(1) + "%" : "N/A";
+    const num = (v: number | null | undefined) => v != null ? v.toLocaleString() : "N/A";
+    const dec = (v: number | null | undefined, d = 1) => v != null ? v.toFixed(d) : "N/A";
+
+    const baseCtx = `App: Dynatrace Traffic Analyzer for Infrastructure\nHosts monitored: ${num(activeHosts.length)}\nTimeframe: ${timeframeDays}d\nTraffic scenario: ${trafficChangePercent >= 0 ? "+" : ""}${trafficChangePercent}%\n`;
+
+    switch (activeTabKey) {
+      case "overview":
+        return {
+          text: `Analyze current infrastructure capacity health. Summarize CPU, memory, and network I/O utilization vs forecasts, identify the highest-risk resource, and give the top 3 actions to prevent saturation. Respond in JSON with summary, insights, recommendations.`,
+          contextData: baseCtx + `\nCPU: avg ${pct(cpu.avg)}, high ${pct(cpu.high)}, forecast ${pct(cpuForecast.avg)}\nMemory: avg ${pct(memory.avg)}, high ${pct(memory.high)}, forecast ${pct(memForecast.avg)}\nNetwork I/O: avg ${pct(net.avg)}, high ${pct(net.high)}, forecast ${pct(netForecast.avg)}\nTraffic correlation — CPU PCC: ${dec(cpuPCC, 3)}, Mem PCC: ${dec(memPCC, 3)}, Net I/O PCC: ${dec(netPCC, 3)}`,
+        };
+      case "forecast-breakdown":
+        return {
+          text: `Analyze capacity forecast breakdown across all resources. For each resource (CPU, memory, network I/O), assess whether the forecast is within safe headroom given the ${trafficChangePercent >= 0 ? "+" : ""}${trafficChangePercent}% traffic scenario. Identify which resource will hit capacity first and when. Respond in JSON.`,
+          contextData: baseCtx + `\nCPU: observed avg ${pct(cpu.avg)} / high ${pct(cpu.high)}, forecast avg ${pct(cpuForecast.avg)} / high ${pct(cpuForecast.high)}, change ${dec(cpuForecast.percentChange)}%\nMemory: observed avg ${pct(memory.avg)} / high ${pct(memory.high)}, forecast avg ${pct(memForecast.avg)} / high ${pct(memForecast.high)}, change ${dec(memForecast.percentChange)}%\nNetwork I/O: observed avg ${pct(net.avg)} / high ${pct(net.high)}, forecast avg ${pct(netForecast.avg)} / high ${pct(netForecast.high)}, change ${dec(netForecast.percentChange)}%`,
+        };
+      case "metrics-observed":
+        return {
+          text: `Analyze observed infrastructure metrics. Assess whether current CPU, memory, and network I/O utilization levels indicate immediate risk, and identify any resource already under pressure. Respond in JSON.`,
+          contextData: baseCtx + `\nObserved Metrics:\n  CPU: low ${pct(cpu.low)}, avg ${pct(cpu.avg)}, high ${pct(cpu.high)}, change ${dec(cpu.change)}%\n  Memory: low ${pct(memory.low)}, avg ${pct(memory.avg)}, high ${pct(memory.high)}, change ${dec(memory.change)}%\n  Network I/O: low ${pct(net.low)}, avg ${pct(net.avg)}, high ${pct(net.high)}, change ${dec(net.change)}%\n  Traffic: low ${dec(traffic.low)}, median ${dec(traffic.median)}, high ${dec(traffic.high)}, change ${dec(traffic.change)}%`,
+        };
+      case "metrics-forecast":
+        return {
+          text: `Analyze forecast infrastructure metrics for the ${trafficChangePercent >= 0 ? "+" : ""}${trafficChangePercent}% traffic scenario. For each resource, determine if forecast headroom is adequate and what provisioning decisions need to be made. Respond in JSON.`,
+          contextData: baseCtx + `\nForecast Metrics:\n  CPU: avg ${pct(cpuForecast.avg)}, high ${pct(cpuForecast.high)}, change ${dec(cpuForecast.percentChange)}%\n  Memory: avg ${pct(memForecast.avg)}, high ${pct(memForecast.high)}, change ${dec(memForecast.percentChange)}%\n  Network I/O: avg ${pct(netForecast.avg)}, high ${pct(netForecast.high)}, change ${dec(netForecast.percentChange)}%\n  Traffic PCC — CPU: ${dec(cpuPCC, 3)}, Mem: ${dec(memPCC, 3)}, Net I/O: ${dec(netPCC, 3)}`,
+        };
+      case "top-cpu":
+        return {
+          text: `Analyze the top CPU-impacted hosts. Identify which hosts are driving the highest CPU load, whether it's correlated with traffic, and what remediation actions (right-sizing, process optimization, load balancing) would have the most impact. Respond in JSON.`,
+          contextData: baseCtx + `\nCPU Overview: avg ${pct(cpu.avg)}, high ${pct(cpu.high)}, PCC with traffic: ${dec(cpuPCC, 3)}\nForecast CPU: avg ${pct(cpuForecast.avg)}, high ${pct(cpuForecast.high)}\nTotal hosts: ${num(activeHosts.length)}`,
+        };
+      case "top-memory":
+        return {
+          text: `Analyze the top memory-impacted hosts. Identify hosts with the highest memory pressure, whether memory growth is correlated with traffic, and whether right-sizing or application-level fixes are more appropriate. Respond in JSON.`,
+          contextData: baseCtx + `\nMemory Overview: avg ${pct(memory.avg)}, high ${pct(memory.high)}, PCC with traffic: ${dec(memPCC, 3)}\nForecast Memory: avg ${pct(memForecast.avg)}, high ${pct(memForecast.high)}\nTotal hosts: ${num(activeHosts.length)}`,
+        };
+      case "top-disk":
+        return {
+          text: `Analyze the top network I/O-impacted hosts. Identify hosts with the highest network throughput, whether network usage is correlated with traffic, and what actions (bandwidth scaling, traffic shaping, offloading) would have the most impact. Respond in JSON.`,
+          contextData: baseCtx + `\nNetwork I/O Overview: avg ${pct(net.avg)}, high ${pct(net.high)}, PCC with traffic: ${dec(netPCC, 3)}\nForecast Network I/O: avg ${pct(netForecast.avg)}, high ${pct(netForecast.high)}\nTotal hosts: ${num(activeHosts.length)}`,
+        };
+      case "analytics":
+        return {
+          text: `Analyze infrastructure analytics including correlation coefficients, statistical variance, and elasticity. Determine which resources are most tightly coupled to traffic growth, which show unpredictable variance, and what the analytics imply for capacity planning. Respond in JSON.`,
+          contextData: baseCtx + `\nPearson Correlation Coefficients (traffic vs resource):\n  CPU PCC: ${dec(cpuPCC, 3)}\n  Memory PCC: ${dec(memPCC, 3)}\n  Net I/O PCC: ${dec(netPCC, 3)}\nAnalytics extras: ${analyticsExtras ? JSON.stringify({ cpu: { rSquared: analyticsExtras.cpu.rSquared, elasticity: analyticsExtras.cpu.elasticity, cv: analyticsExtras.cpu.cv }, mem: { rSquared: analyticsExtras.mem.rSquared, elasticity: analyticsExtras.mem.elasticity, cv: analyticsExtras.mem.cv }, net: { rSquared: analyticsExtras.net.rSquared, elasticity: analyticsExtras.net.elasticity, cv: analyticsExtras.net.cv } }) : "N/A"}`,
+        };
+      case "saturation":
+        return {
+          text: `Analyze host saturation countdown data. Identify which hosts will hit resource saturation soonest, what the projected timeline is, and what interventions are needed before saturation occurs. Respond in JSON.`,
+          contextData: baseCtx + `\nSaturation Countdown: ${saturationData.length} hosts tracked\nCPU current high: ${pct(cpu.high)}, forecast high: ${pct(cpuForecast.high)}\nMemory current high: ${pct(memory.high)}, forecast high: ${pct(memForecast.high)}\nNetwork I/O current high: ${pct(net.high)}, forecast high: ${pct(netForecast.high)}`,
+        };
+      case "what-if":
+        return {
+          text: `Analyze what-if capacity scenarios. For the modeled traffic change of ${trafficChangePercent >= 0 ? "+" : ""}${trafficChangePercent}%, determine which scenario outcome is most likely, which resources become the bottleneck under stress, and what the safe maximum traffic growth is before requiring infrastructure investment. Respond in JSON.`,
+          contextData: baseCtx + `\nWhat-If Scenarios computed: ${scenarioResults.length}\nCurrent baseline — CPU: ${pct(cpu.avg)} avg / ${pct(cpu.high)} high, Memory: ${pct(memory.avg)} avg / ${pct(memory.high)} high\nForecast at +${trafficChangePercent}% — CPU: ${pct(cpuForecast.avg)}, Memory: ${pct(memForecast.avg)}, Network I/O: ${pct(netForecast.avg)}\nPCC: CPU ${dec(cpuPCC, 3)}, Mem ${dec(memPCC, 3)}, Net I/O ${dec(netPCC, 3)}`,
+        };
+      case "right-sizing":
+        return {
+          text: `Analyze right-sizing recommendations for infrastructure hosts. Identify over-provisioned hosts (candidates for downsizing), under-provisioned hosts (at risk), and the estimated cost savings from right-sizing the fleet. Respond in JSON.`,
+          contextData: baseCtx + `\nRight-Sizing Fleet: ${rightSizingData.length} hosts evaluated\nCPU fleet avg: ${pct(cpu.avg)}, Memory fleet avg: ${pct(memory.avg)}\nForecast CPU: ${pct(cpuForecast.avg)}, Forecast Memory: ${pct(memForecast.avg)}`,
+        };
+      case "host-heatmap":
+        return {
+          text: `Analyze the host heatmap for infrastructure capacity distribution. Identify clusters of high-utilization hosts, geographic or group concentration of capacity risk, and whether load is evenly distributed. Respond in JSON.`,
+          contextData: baseCtx + `\nHeatmap hosts: ${heatmapData.length}\nCPU distribution: avg ${pct(cpu.avg)}, high ${pct(cpu.high)}\nMemory distribution: avg ${pct(memory.avg)}, high ${pct(memory.high)}\nHost groups selected: ${selectedHostGroups.join(", ") || "all"}`,
+        };
+      case "correlation-matrix":
+        return {
+          text: `Analyze the cross-resource correlation matrix for infrastructure. Identify which resource pairs are most strongly correlated (CPU/memory, memory/network I/O, etc.), what that implies about workload behavior, and whether a single bottleneck is likely to cascade across resources. Respond in JSON.`,
+          contextData: baseCtx + `\nCorrelation Matrix:\n${correlationMatrix ? JSON.stringify(correlationMatrix, null, 2) : "N/A"}\nPCC by resource: CPU ${dec(cpuPCC, 3)}, Mem ${dec(memPCC, 3)}, Net I/O ${dec(netPCC, 3)}`,
+        };
+      case "trend-analysis":
+        return {
+          text: `Analyze infrastructure resource trends over the ${timeframeDays}-day period. For each resource (CPU, memory, network I/O), characterize the trend direction, slope, and volatility. Identify which resources are trending toward risk and what the inflection point timeline is. Respond in JSON.`,
+          contextData: baseCtx + `\nTrend Data:\n${trendData ? JSON.stringify(trendData, null, 2) : "N/A"}\nObserved: CPU avg ${pct(cpu.avg)}, Mem avg ${pct(memory.avg)}, Net I/O avg ${pct(net.avg)}\nForecast: CPU ${pct(cpuForecast.avg)}, Mem ${pct(memForecast.avg)}, Net I/O ${pct(netForecast.avg)}`,
+        };
+      case "capacity-report":
+        return {
+          text: `Generate a capacity planning report for infrastructure. Summarize the overall capacity health, forecast remaining headroom, and provide a 30/60/90-day capacity outlook with specific infrastructure investment recommendations. Respond in JSON.`,
+          contextData: baseCtx + `\nCapacity Summary:\n  CPU: avg ${pct(cpu.avg)}, high ${pct(cpu.high)}, forecast ${pct(cpuForecast.avg)} (+${dec(cpuForecast.percentChange)}%)\n  Memory: avg ${pct(memory.avg)}, high ${pct(memory.high)}, forecast ${pct(memForecast.avg)} (+${dec(memForecast.percentChange)}%)\n  Network I/O: avg ${pct(net.avg)}, high ${pct(net.high)}, forecast ${pct(netForecast.avg)} (+${dec(netForecast.percentChange)}%)\n  Hosts: ${num(activeHosts.length)} | Timeframe: ${timeframeDays}d | Scenario: ${trafficChangePercent >= 0 ? "+" : ""}${trafficChangePercent}%`,
+        };
+      case "baselines":
+        return {
+          text: `Analyze infrastructure baselines. Compare current metrics against saved baselines to identify drift, regression, or improvement. Determine if current performance is within acceptable baseline bounds or if anomalies need investigation. Respond in JSON.`,
+          contextData: baseCtx + `\nBaselines saved: ${baselines.length}\nCurrent: CPU avg ${pct(cpu.avg)}, Mem avg ${pct(memory.avg)}, Net I/O avg ${pct(net.avg)}\nForecast: CPU ${pct(cpuForecast.avg)}, Mem ${pct(memForecast.avg)}, Net I/O ${pct(netForecast.avg)}`,
+        };
+      case "alert-rules":
+        return {
+          text: `Analyze infrastructure alert rules and current violations. Identify which alert thresholds are being breached, whether the alert configuration is appropriate for current capacity levels, and recommend threshold adjustments or new rules to catch emerging risks. Respond in JSON.`,
+          contextData: baseCtx + `\nAlert rules defined: ${alertRules.length}\nAlert violations: ${alertViolations.length}\nCurrent: CPU high ${pct(cpu.high)}, Mem high ${pct(memory.high)}, Net I/O high ${pct(net.high)}`,
+        };
+      default:
+        return {
+          text: `Analyze infrastructure capacity and traffic patterns. Provide an executive summary of resource utilization, forecast risks, and top recommendations. Respond in JSON.`,
+          contextData: baseCtx + `\nCPU: avg ${pct(cpu.avg)}, high ${pct(cpu.high)}\nMemory: avg ${pct(memory.avg)}, high ${pct(memory.high)}\nNetwork I/O: avg ${pct(net.avg)}, high ${pct(net.high)}`,
+        };
+    }
+  }, [activeTabKey, trafficChangePercent, cpu, memory, net, traffic, cpuPCC, memPCC, netPCC, cpuForecast, memForecast, netForecast, timeframeDays, activeHosts, selectedHostGroups, analyticsExtras, saturationData, scenarioResults, rightSizingData, heatmapData, correlationMatrix, trendData, baselines, alertRules, alertViolations]);
+
   return (
+    <DTIntelligenceContext.Provider value={{ open: dtOpen, close: () => setDtOpen(false), activeTabKey: activeTabKey }}>
     <Flex flexDirection="column" gap={0}>
       {/* Filters - sticky at top */}
       <div style={{ position: "sticky", top: 0, zIndex: 10, background: "linear-gradient(180deg, rgba(20, 22, 38, 0.97) 0%, rgba(26, 26, 46, 0.95) 100%)", backdropFilter: "blur(12px)", padding: "12px 20px 10px 20px", borderBottom: "1px solid rgba(99, 130, 191, 0.15)", boxShadow: "0 4px 20px rgba(0, 0, 0, 0.3)" }}>
@@ -1305,6 +1417,9 @@ export const TrafficAnalyzer = () => {
           </div>
         </Flex>
         <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "flex-end" }}>
+          {dtIntelligenceEnabled && (
+            <DTIntelligenceButton open={dtOpen} onToggle={() => setDtOpen(v => !v)} />
+          )}
           <button className={`tafi-ai-btn${aiOpen ? " active" : ""}`} onClick={() => setAiOpen(v => !v)} style={{ alignSelf: "flex-end" }}>
             <SparkleIcon />AI Insights
           </button>
@@ -1332,13 +1447,41 @@ export const TrafficAnalyzer = () => {
       </div>
 
       <Flex flexDirection="column" padding={16} gap={16}>
+      {dtIntelligenceEnabled && <DTIWrapper buildPrompt={buildDTPrompt} />}
 
       {/* Help Modal */}
-      <Modal title="Traffic Analyzer — Help & Formulas" show={helpOpen} onDismiss={() => setHelpOpen(false)} size="large">
+      <Modal
+        title={
+          <Flex alignItems="center" justifyContent="space-between" style={{ flex: 1, paddingRight: 8 }}>
+            <span>Traffic Analyzer — Help &amp; Formulas</span>
+            <button
+              onClick={() => window.open("https://github.com/TechShady/traffic-analyzer-for-infra/raw/main/USER_GUIDE.md", "_blank")}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 12px", borderRadius: 6, border: "1px solid rgba(69,137,255,0.35)", background: "rgba(69,137,255,0.1)", color: "#7ab4ff", fontSize: 12, fontWeight: 600, cursor: "pointer", marginRight: 8 }}
+            >
+              📄 User Guide
+            </button>
+          </Flex>
+        }
+        show={helpOpen}
+        onDismiss={() => setHelpOpen(false)}
+        size="large"
+      >
         <div style={{ padding: 16, maxHeight: "70vh", overflowY: "auto", fontSize: 13, lineHeight: 1.6 }}>
-          <h3 style={{ marginTop: 0 }}>Overview</h3>
+
+          <h3 style={{ marginTop: 0 }}>What's New</h3>
+          <div style={{ marginBottom: 16, padding: "10px 14px", background: "rgba(69,137,255,0.08)", borderRadius: 8, borderLeft: "3px solid rgba(255,131,43,0.7)" }}>
+            <p style={{ fontSize: 12, opacity: 0.5, marginBottom: 4, margin: "0 0 4px" }}>October 10, 2026</p>
+            <p style={{ margin: "0 0 6px" }}><strong>AI Features — AI Assist &amp; Dynatrace Intelligence (Tab-Aware)</strong></p>
+            <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              <li><strong>New AI FEATURES section in Settings</strong>: Two independent toggle cards let you enable AI Assist and Dynatrace Intelligence. Both default to OFF.</li>
+              <li><strong>AI Assist</strong>: Rule-based, deterministic analysis computed locally from live Dynatrace data. No external API calls, zero latency. When enabled, the ✦ AI Assist button appears in each tab header.</li>
+              <li><strong>Dynatrace Intelligence</strong>: Generative analysis via Davis CoPilot. Requires the <code>davis-copilot:conversations:execute</code> scope. Adds 2–5 s latency. The panel now re-fires automatically whenever you switch tabs — all 17 tabs have their own tailored prompt so the analysis always matches what you are viewing.</li>
+            </ul>
+          </div>
+
+          <h3>Overview</h3>
           <p>
-            The Traffic Analyzer for Infrastructure correlates <strong>network traffic</strong> (measured via <code>{trafficMetric}</code>, configurable in Settings) with <strong>CPU</strong>, <strong>Memory</strong>, and <strong>Disk</strong> resource usage to forecast how infrastructure will respond to future traffic changes. Use the <strong>Traffic Percentage slider</strong> to simulate a traffic increase (e.g., +50%) and see how each resource is projected to respond.
+            The Traffic Analyzer for Infrastructure correlates <strong>network traffic</strong> (measured via <code>{trafficMetric}</code>, configurable in Settings) with <strong>CPU</strong>, <strong>Memory</strong>, and <strong>Network I/O</strong> resource usage to forecast how infrastructure will respond to future traffic changes. Use the <strong>Traffic Percentage slider</strong> to simulate a traffic increase (e.g., +50%) and see how each resource is projected to respond.
           </p>
 
           <h3>Filters</h3>
@@ -1400,15 +1543,15 @@ export const TrafficAnalyzer = () => {
           <h3>Tab Descriptions</h3>
 
           <h4>Overview</h4>
-          <p><strong>Forecast High</strong> — Gauge charts showing forecasted high resource usage with provisioning headroom. <strong>Observed Traffic Analysis</strong> — Shows how observed traffic changes cascade to CPU, Memory, and Disk (weighted by PCC).</p>
+          <p><strong>Forecast High</strong> — Gauge charts showing forecasted high resource usage with provisioning headroom. <strong>Observed Traffic Analysis</strong> — Shows how observed traffic changes cascade to CPU, Memory, and Network I/O (weighted by PCC).</p>
 
           <h4>Forecast Breakdown</h4>
           <p>Horizontal bar charts comparing observed (blue) vs. forecasted (green) values for each resource. Threshold bands: green (0–80%), yellow (80–90%), red (90–100%).</p>
 
           <h4>Metrics — Observed / Forecast</h4>
-          <p>Single-value tiles for all raw metrics: Low, Average, High, and % Change for Traffic, CPU, Memory, and Disk.</p>
+          <p>Single-value tiles for all raw metrics: Low, Average, High, and % Change for Traffic, CPU, Memory, and Network I/O.</p>
 
-          <h4>Top Impacted Entities (CPU / Memory / Disk)</h4>
+          <h4>Top Impacted Entities (CPU / Memory / Network I/O)</h4>
           <p>Per-host tables sorted by PCC showing the most traffic-correlated hosts. Each row includes observed values, PCC, forecasted values, and provisioning headroom. Column colors use the same threshold rules.</p>
 
           <h4>Capacity Report</h4>
@@ -1514,7 +1657,7 @@ export const TrafficAnalyzer = () => {
               <tr><td style={{ padding: 4 }}>Traffic</td><td style={{ padding: 4 }}><code>{trafficMetric}</code></td></tr>
               <tr><td style={{ padding: 4 }}>CPU</td><td style={{ padding: 4 }}><code>dt.host.cpu.usage</code></td></tr>
               <tr><td style={{ padding: 4 }}>Memory</td><td style={{ padding: 4 }}><code>dt.host.memory.usage</code></td></tr>
-              <tr><td style={{ padding: 4 }}>Disk</td><td style={{ padding: 4 }}><code>dt.host.disk.free</code></td></tr>
+              <tr><td style={{ padding: 4 }}>Network I/O</td><td style={{ padding: 4 }}><code>dt.host.network.nic.bytes.rx</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -1529,6 +1672,24 @@ export const TrafficAnalyzer = () => {
         }
       >
         <Flex flexDirection="column" gap={16} padding={16}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0" }}>
+            <span style={{ flex: 1, fontSize: 13 }}>Dynatrace Intelligence (AI analysis)</span>
+            <label style={{ position: "relative", display: "inline-block", width: 44, height: 24 }}>
+              <input
+                type="checkbox"
+                checked={dtIntelligenceEnabled}
+                onChange={(e) => {
+                  setDtIntelligenceEnabled(e.target.checked);
+                  try { localStorage.setItem("tafi-dt-intelligence-enabled", String(e.target.checked)); } catch {}
+                  if (!e.target.checked) setDtOpen(false);
+                }}
+                style={{ opacity: 0, width: 0, height: 0 }}
+              />
+              <span style={{ position: "absolute", cursor: "pointer", top: 0, left: 0, right: 0, bottom: 0, borderRadius: 24, background: dtIntelligenceEnabled ? "#7c3aed" : "rgba(255,255,255,0.15)", transition: "0.3s" }}>
+                <span style={{ position: "absolute", height: 18, width: 18, left: dtIntelligenceEnabled ? 22 : 3, bottom: 3, borderRadius: "50%", background: "white", transition: "0.3s" }} />
+              </span>
+            </label>
+          </div>
           <Flex flexDirection="column" gap={4}>
             <Strong>Provisioning Goal (%)</Strong>
             <NumberInput value={tempProvisionGoal} onChange={(val) => setTempProvisionGoal(val ?? DEFAULT_PROVISION_GOAL)} min={1} max={100} />
@@ -1621,15 +1782,15 @@ export const TrafficAnalyzer = () => {
                 </Flex>
               </Flex>
               <Flex flexDirection="column" gap={8} style={{ flex: "1 1 300px", minWidth: 280 }}>
-                <Heading level={6}>Disk Free</Heading>
+                <Heading level={6}>Network I/O</Heading>
                 <Flex gap={8}>
-                  <MetricCard label="% Change" value={diskForecast.percentChange} unit="%" color={getChangeColor(diskForecast.percentChange)} bordered style={{ flex: 1, maxWidth: "none", width: "auto" }} />
-                  <MetricCard label="PCC" value={diskPCC} color={getPccColor(diskPCC)} bordered style={{ flex: 1, maxWidth: "none", width: "auto" }} />
+                  <MetricCard label="% Change" value={netForecast.percentChange} unit="%" color={getChangeColor(netForecast.percentChange)} bordered style={{ flex: 1, maxWidth: "none", width: "auto" }} />
+                  <MetricCard label="PCC" value={netPCC} color={getPccColor(netPCC)} bordered style={{ flex: 1, maxWidth: "none", width: "auto" }} />
                 </Flex>
                 <Flex gap={8} alignItems="stretch">
                   <div style={{ flex: 1, border: TILE_BORDER, borderRadius: 10, padding: 8, background: TILE_BG, boxShadow: TILE_SHADOW }}>
-                    <GaugeChart value={round(diskForecast.high * diskPCC)} max={100} unit="percent" height={180}>
-                      <GaugeChart.Label>Disk Free</GaugeChart.Label>
+                    <GaugeChart value={round(netForecast.high * netPCC)} max={100} unit="percent" height={180}>
+                      <GaugeChart.Label>Network I/O</GaugeChart.Label>
                       <GaugeChart.ColorRule comparator="greater-or-equal" matchValue={0} color="#00D26A" />
                       <GaugeChart.ColorRule comparator="greater-or-equal" matchValue={80} color="#FCD53F" />
                       <GaugeChart.ColorRule comparator="greater-or-equal" matchValue={90} color="#F8312F" />
@@ -1639,7 +1800,7 @@ export const TrafficAnalyzer = () => {
                   </div>
                   <div style={{ flex: 1, border: TILE_BORDER, borderRadius: 10, padding: 8, display: "flex", alignItems: "center", textAlign: "center", background: TILE_BG, boxShadow: TILE_SHADOW }}>
                     <div style={{ width: "100%", height: 80 }}>
-                      <SingleValue data={round(diskProvisioning)} label="Disk Provisioning" unit="%" color={getProvisioningColor(diskProvisioning)} />
+                      <SingleValue data={round(netProvisioning)} label="Net I/O Provisioning" unit="%" color={getProvisioningColor(netProvisioning)} />
                     </div>
                   </div>
                 </Flex>
@@ -1652,7 +1813,7 @@ export const TrafficAnalyzer = () => {
               <ArrowRight />
               <MetricCard label="CPU Change" value={cpu.change * cpuPCC} unit="%" color={getChangeColor(cpu.change * cpuPCC)} bordered style={{ flex: 1, maxWidth: "none" }} />
               <MetricCard label="Memory Change" value={memory.change * memPCC} unit="%" color={getChangeColor(memory.change * memPCC)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Disk Free Change" value={disk.change * diskPCC} unit="%" color={getChangeColor(disk.change * diskPCC)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Change" value={net.change * netPCC} unit="%" color={getChangeColor(net.change * netPCC)} bordered style={{ flex: 1, maxWidth: "none" }} />
             </Flex>
             <SectionHeader title={"\u00A0"} />
           </Flex>
@@ -1679,8 +1840,8 @@ export const TrafficAnalyzer = () => {
               <CategoricalBarChart.ThresholdIndicator data={{ min: 90, max: 100 }} color="#F8312F" />
             </CategoricalBarChart>
 
-            <Heading level={6}>Disk Free Observed (Blue) vs Forecast (Green)</Heading>
-            <CategoricalBarChart data={diskBarData} height={250} layout="horizontal">
+            <Heading level={6}>Network I/O Observed (Blue) vs Forecast (Green)</Heading>
+            <CategoricalBarChart data={netBarData} height={250} layout="horizontal">
               <CategoricalBarChart.Legend hidden />
               <CategoricalBarChart.ValueAxis label="%" max={100} />
               <CategoricalBarChart.ThresholdIndicator data={{ min: 0, max: 80 }} color="#00D26A" />
@@ -1714,12 +1875,12 @@ export const TrafficAnalyzer = () => {
               <MetricCard label="Memory High" value={memory.high} unit="%" color={getResourceColor(memory.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
               <MetricCard label="Memory Change" value={memory.change} unit="%" color={getChangeColor(memory.change)} bordered style={{ flex: 1, maxWidth: "none" }} />
             </Flex>
-            <Heading level={6}>Disk Free</Heading>
+            <Heading level={6}>Network I/O</Heading>
             <Flex gap={8} flexWrap="wrap">
-              <MetricCard label="Disk Free Low" value={disk.low} unit="%" color={getResourceColor(disk.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Disk Free Avg" value={disk.avg} unit="%" color={getResourceColor(disk.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Disk Free High" value={disk.high} unit="%" color={getResourceColor(disk.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Disk Free Change" value={disk.change} unit="%" color={getChangeColor(disk.change)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Low" value={net.low} unit="%" color={getResourceColor(net.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Avg" value={net.avg} unit="%" color={getResourceColor(net.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O High" value={net.high} unit="%" color={getResourceColor(net.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Change" value={net.change} unit="%" color={getChangeColor(net.change)} bordered style={{ flex: 1, maxWidth: "none" }} />
             </Flex>
           </Flex>
         </Tab>
@@ -1747,12 +1908,12 @@ export const TrafficAnalyzer = () => {
               <MetricCard label="Memory High" value={memForecast.high} unit="%" color={getResourceColor(memForecast.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
               <MetricCard label="% Change (High)" value={memForecast.percentChange} unit="%" color={getChangeColor(memForecast.percentChange)} bordered style={{ flex: 1, maxWidth: "none" }} />
             </Flex>
-            <Heading level={6}>Disk Free</Heading>
+            <Heading level={6}>Network I/O</Heading>
             <Flex gap={8} flexWrap="wrap">
-              <MetricCard label="Disk Free Low" value={diskForecast.low} unit="%" color={getResourceColor(diskForecast.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Disk Free Avg" value={diskForecast.avg} unit="%" color={getResourceColor(diskForecast.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Disk Free High" value={diskForecast.high} unit="%" color={getResourceColor(diskForecast.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="% Change (High)" value={diskForecast.percentChange} unit="%" color={getChangeColor(diskForecast.percentChange)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Low" value={netForecast.low} unit="%" color={getResourceColor(netForecast.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Avg" value={netForecast.avg} unit="%" color={getResourceColor(netForecast.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O High" value={netForecast.high} unit="%" color={getResourceColor(netForecast.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="% Change (High)" value={netForecast.percentChange} unit="%" color={getChangeColor(netForecast.percentChange)} bordered style={{ flex: 1, maxWidth: "none" }} />
             </Flex>
           </Flex>
         </Tab>
@@ -1781,12 +1942,12 @@ export const TrafficAnalyzer = () => {
           </Flex>
         </Tab>
             ); case "top-disk": return (
-        <Tab key={tc.id} title="Top Impacted Entities - Disk">
+        <Tab key={tc.id} title="Top Impacted Entities - Network I/O">
           <Flex flexDirection="column" gap={16} paddingTop={16}>
             {aiPanel}
-            <Heading level={6}>Disk Free % by Host - Top {topN} (sorted by Pearson Correlation)</Heading>
-            {diskByHost.isLoading ? <LoadingState /> : (
-              <DataTable data={diskTableData} columns={diskColumns} sortable resizable columnSizing={diskColSizing} onColumnSizingChange={setDiskColSizing}>
+            <Heading level={6}>Net I/O by Host - Top {topN} (sorted by Pearson Correlation)</Heading>
+            {netByHost.isLoading ? <LoadingState /> : (
+              <DataTable data={netTableData} columns={netColumns} sortable resizable columnSizing={netColSizing} onColumnSizingChange={setNetColSizing}>
                 <DataTable.Pagination defaultPageSize={10} />
               </DataTable>
             )}
@@ -1806,7 +1967,7 @@ export const TrafficAnalyzer = () => {
                 <Flex gap={8} flexWrap="wrap">
                   <MetricCard label="CPU PCC" value={analytics.cpu.pcc} color={analytics.cpu.pcc >= 0.5 ? GREEN : analytics.cpu.pcc >= 0.3 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
                   <MetricCard label="Memory PCC" value={analytics.mem.pcc} color={analytics.mem.pcc >= 0.5 ? GREEN : analytics.mem.pcc >= 0.3 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Disk PCC" value={analytics.disk.pcc} color={analytics.disk.pcc >= 0.5 ? GREEN : analytics.disk.pcc >= 0.3 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Net I/O PCC" value={analytics.net.pcc} color={analytics.net.pcc >= 0.5 ? GREEN : analytics.net.pcc >= 0.3 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
                 </Flex>
                 {execSummaries && (
                   <InsightBox>
@@ -1814,7 +1975,7 @@ export const TrafficAnalyzer = () => {
                     <ul style={{ margin: "6px 0 0 0", paddingLeft: 20 }}>
                       <li>{execSummaries.correlation.cpu}</li>
                       <li>{execSummaries.correlation.mem}</li>
-                      <li>{execSummaries.correlation.disk}</li>
+                      <li>{execSummaries.correlation.net}</li>
                     </ul>
                   </InsightBox>
                 )}
@@ -1823,7 +1984,7 @@ export const TrafficAnalyzer = () => {
                 <Flex gap={8} flexWrap="wrap">
                   <MetricCard label="CPU R²" value={analyticsExtras.cpu.rSquared} color={analyticsExtras.cpu.rSquared >= 0.5 ? GREEN : analyticsExtras.cpu.rSquared >= 0.25 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
                   <MetricCard label="Memory R²" value={analyticsExtras.mem.rSquared} color={analyticsExtras.mem.rSquared >= 0.5 ? GREEN : analyticsExtras.mem.rSquared >= 0.25 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Disk R²" value={analyticsExtras.disk.rSquared} color={analyticsExtras.disk.rSquared >= 0.5 ? GREEN : analyticsExtras.disk.rSquared >= 0.25 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Net I/O R²" value={analyticsExtras.net.rSquared} color={analyticsExtras.net.rSquared >= 0.5 ? GREEN : analyticsExtras.net.rSquared >= 0.25 ? YELLOW : RED} bordered style={{ flex: 1, maxWidth: "none" }} />
                 </Flex>
                 {execSummaries && (
                   <InsightBox>
@@ -1831,7 +1992,7 @@ export const TrafficAnalyzer = () => {
                     <ul style={{ margin: "6px 0 0 0", paddingLeft: 20 }}>
                       <li>{execSummaries.rSquared.cpu}</li>
                       <li>{execSummaries.rSquared.mem}</li>
-                      <li>{execSummaries.rSquared.disk}</li>
+                      <li>{execSummaries.rSquared.net}</li>
                     </ul>
                   </InsightBox>
                 )}
@@ -1840,7 +2001,7 @@ export const TrafficAnalyzer = () => {
                 <Flex gap={8} flexWrap="wrap">
                   <MetricCard label="CPU Elasticity" value={analyticsExtras.cpu.elasticity} color={Math.abs(analyticsExtras.cpu.elasticity) > 1 ? RED : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
                   <MetricCard label="Memory Elasticity" value={analyticsExtras.mem.elasticity} color={Math.abs(analyticsExtras.mem.elasticity) > 1 ? RED : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Disk Elasticity" value={analyticsExtras.disk.elasticity} color={Math.abs(analyticsExtras.disk.elasticity) > 1 ? RED : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Net I/O Elasticity" value={analyticsExtras.net.elasticity} color={Math.abs(analyticsExtras.net.elasticity) > 1 ? RED : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
                 </Flex>
                 {execSummaries && (
                   <InsightBox>
@@ -1848,7 +2009,7 @@ export const TrafficAnalyzer = () => {
                     <ul style={{ margin: "6px 0 0 0", paddingLeft: 20 }}>
                       <li>{execSummaries.elasticity.cpu}</li>
                       <li>{execSummaries.elasticity.mem}</li>
-                      <li>{execSummaries.elasticity.disk}</li>
+                      <li>{execSummaries.elasticity.net}</li>
                     </ul>
                   </InsightBox>
                 )}
@@ -1869,12 +2030,12 @@ export const TrafficAnalyzer = () => {
                   <MetricCard label="Lag +30min" value={analytics.mem.lagPCC30m} color="#78A9FF" bordered style={{ flex: 1, maxWidth: "none" }} />
                   <MetricCard label="Lag +1h" value={analytics.mem.lagPCC1h} color="#A6C8FF" bordered style={{ flex: 1, maxWidth: "none" }} />
                 </Flex>
-                <Heading level={6}>Disk — PCC at Time Offsets</Heading>
+                <Heading level={6}>Network I/O — PCC at Time Offsets</Heading>
                 <Flex gap={8} flexWrap="wrap">
-                  <MetricCard label="No Lag (0m)" value={analytics.disk.pcc} color={BLUE} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Lag +15min" value={analytics.disk.lagPCC15m} color="#4589FF" bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Lag +30min" value={analytics.disk.lagPCC30m} color="#78A9FF" bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Lag +1h" value={analytics.disk.lagPCC1h} color="#A6C8FF" bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="No Lag (0m)" value={analytics.net.pcc} color={BLUE} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Lag +15min" value={analytics.net.lagPCC15m} color="#4589FF" bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Lag +30min" value={analytics.net.lagPCC30m} color="#78A9FF" bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Lag +1h" value={analytics.net.lagPCC1h} color="#A6C8FF" bordered style={{ flex: 1, maxWidth: "none" }} />
                 </Flex>
                 {execSummaries && (
                   <InsightBox>
@@ -1882,7 +2043,7 @@ export const TrafficAnalyzer = () => {
                     <ul style={{ margin: "6px 0 0 0", paddingLeft: 20 }}>
                       <li>{execSummaries.lag.cpu}</li>
                       <li>{execSummaries.lag.mem}</li>
-                      <li>{execSummaries.lag.disk}</li>
+                      <li>{execSummaries.lag.net}</li>
                     </ul>
                   </InsightBox>
                 )}
@@ -1922,17 +2083,17 @@ export const TrafficAnalyzer = () => {
                   <MetricCard label="Skewness" value={analytics.mem.skew} color={Math.abs(analytics.mem.skew) > 1 ? RED : Math.abs(analytics.mem.skew) > 0.5 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
                 </Flex>
                 {execSummaries && <InsightBox>{execSummaries.distribution.mem}</InsightBox>}
-                <Heading level={6}>Disk Free</Heading>
+                <Heading level={6}>Network I/O</Heading>
                 <Flex gap={8} flexWrap="wrap">
-                  <MetricCard label="Min" value={analytics.disk.min} unit="%" color={BLUE} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="P95" value={analytics.disk.p95} unit="%" color={analytics.disk.p95 >= 90 ? RED : analytics.disk.p95 >= 80 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="P99" value={analytics.disk.p99} unit="%" color={analytics.disk.p99 >= 90 ? RED : analytics.disk.p99 >= 80 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Max" value={analytics.disk.max} unit="%" color={analytics.disk.max >= 90 ? RED : analytics.disk.max >= 80 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Std Dev" value={analytics.disk.stdDev} color={BLUE} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="CV" value={analyticsExtras.disk.cv} color={analyticsExtras.disk.cv > 0.3 ? RED : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
-                  <MetricCard label="Skewness" value={analytics.disk.skew} color={Math.abs(analytics.disk.skew) > 1 ? RED : Math.abs(analytics.disk.skew) > 0.5 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Min" value={analytics.net.min} unit="%" color={BLUE} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="P95" value={analytics.net.p95} unit="%" color={analytics.net.p95 >= 90 ? RED : analytics.net.p95 >= 80 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="P99" value={analytics.net.p99} unit="%" color={analytics.net.p99 >= 90 ? RED : analytics.net.p99 >= 80 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Max" value={analytics.net.max} unit="%" color={analytics.net.max >= 90 ? RED : analytics.net.max >= 80 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Std Dev" value={analytics.net.stdDev} color={BLUE} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="CV" value={analyticsExtras.net.cv} color={analyticsExtras.net.cv > 0.3 ? RED : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
+                  <MetricCard label="Skewness" value={analytics.net.skew} color={Math.abs(analytics.net.skew) > 1 ? RED : Math.abs(analytics.net.skew) > 0.5 ? YELLOW : GREEN} bordered style={{ flex: 1, maxWidth: "none" }} />
                 </Flex>
-                {execSummaries && <InsightBox>{execSummaries.distribution.disk}</InsightBox>}
+                {execSummaries && <InsightBox>{execSummaries.distribution.net}</InsightBox>}
                 <SectionHeader title={"\u00A0"} />
               </>
             )}
@@ -1972,8 +2133,8 @@ export const TrafficAnalyzer = () => {
                     { id: "cpuDays", header: "CPU Days to Sat.", accessor: "CPU Days to Saturation" },
                     { id: "memCurr", header: "MEM Current (%)", accessor: "MEM Current (%)", columnType: "number" as const, thresholds: resourceThresholds("MEM Current (%)") },
                     { id: "memDays", header: "MEM Days to Sat.", accessor: "MEM Days to Saturation" },
-                    { id: "diskCurr", header: "Disk Current (%)", accessor: "Disk Current (%)", columnType: "number" as const, thresholds: resourceThresholds("Disk Current (%)") },
-                    { id: "diskDays", header: "Disk Days to Sat.", accessor: "Disk Days to Saturation" },
+                    { id: "netCurr", header: "Net I/O Current (%)", accessor: "Net I/O Current (%)", columnType: "number" as const, thresholds: resourceThresholds("Net I/O Current (%)") },
+                    { id: "netDays", header: "Net I/O Days to Sat.", accessor: "Net I/O Days to Saturation" },
                     { id: "earliest", header: "Earliest Saturation", accessor: "Earliest Saturation" },
                   ]}
                   sortable resizable
@@ -2013,8 +2174,8 @@ export const TrafficAnalyzer = () => {
                   { id: "cpuP", header: "CPU Prov.", accessor: "CPU Prov.", columnType: "number" as const, thresholds: PROVISIONING_THRESHOLDS },
                   { id: "memH", header: "MEM High", accessor: "MEM High", columnType: "number" as const, thresholds: resourceThresholds("MEM High") },
                   { id: "memP", header: "MEM Prov.", accessor: "MEM Prov.", columnType: "number" as const, thresholds: PROVISIONING_THRESHOLDS },
-                  { id: "diskH", header: "Disk High", accessor: "Disk High", columnType: "number" as const, thresholds: resourceThresholds("Disk High") },
-                  { id: "diskP", header: "Disk Prov.", accessor: "Disk Prov.", columnType: "number" as const, thresholds: PROVISIONING_THRESHOLDS },
+                  { id: "netH", header: "Net I/O High", accessor: "Net I/O High", columnType: "number" as const, thresholds: resourceThresholds("Net I/O High") },
+                  { id: "netP", header: "Net I/O Prov.", accessor: "Net I/O Prov.", columnType: "number" as const, thresholds: PROVISIONING_THRESHOLDS },
                 ]}
                 sortable resizable
               />
@@ -2133,15 +2294,15 @@ export const TrafficAnalyzer = () => {
                       <th style={{ padding: 12 }}>Traffic</th>
                       <th style={{ padding: 12 }}>CPU</th>
                       <th style={{ padding: 12 }}>Memory</th>
-                      <th style={{ padding: 12 }}>Disk</th>
+                      <th style={{ padding: 12 }}>Network I/O</th>
                     </tr>
                   </thead>
                   <tbody>
                     {[
-                      { label: "Traffic", values: [1, correlationMatrix.trafficCpu, correlationMatrix.trafficMem, correlationMatrix.trafficDisk] },
-                      { label: "CPU", values: [correlationMatrix.trafficCpu, 1, correlationMatrix.cpuMem, correlationMatrix.cpuDisk] },
-                      { label: "Memory", values: [correlationMatrix.trafficMem, correlationMatrix.cpuMem, 1, correlationMatrix.memDisk] },
-                      { label: "Disk", values: [correlationMatrix.trafficDisk, correlationMatrix.cpuDisk, correlationMatrix.memDisk, 1] },
+                      { label: "Traffic", values: [1, correlationMatrix.trafficCpu, correlationMatrix.trafficMem, correlationMatrix.trafficNet] },
+                      { label: "CPU", values: [correlationMatrix.trafficCpu, 1, correlationMatrix.cpuMem, correlationMatrix.cpuNet] },
+                      { label: "Memory", values: [correlationMatrix.trafficMem, correlationMatrix.cpuMem, 1, correlationMatrix.memNet] },
+                      { label: "Network I/O", values: [correlationMatrix.trafficNet, correlationMatrix.cpuNet, correlationMatrix.memNet, 1] },
                     ].map((row) => (
                       <tr key={row.label} style={{ borderBottom: "1px solid rgba(99,130,191,0.15)" }}>
                         <td style={{ padding: 12, textAlign: "left", fontWeight: 700 }}>{row.label}</td>
@@ -2175,9 +2336,9 @@ export const TrafficAnalyzer = () => {
               <Flex justifyContent="center" padding={32}><Strong>No analytics data available</Strong></Flex>
             ) : (
               <>
-                {(["cpu", "mem", "disk", "traffic"] as const).map((key) => {
+                {(["cpu", "mem", "net", "traffic"] as const).map((key) => {
                   const data = trendData[key];
-                  const label = key === "cpu" ? "CPU" : key === "mem" ? "Memory" : key === "disk" ? "Disk" : "Traffic";
+                  const label = key === "cpu" ? "CPU" : key === "mem" ? "Memory" : key === "net" ? "Network I/O" : "Traffic";
                   const slopeColor = data.trendSlope > 0.5 ? RED : data.trendSlope > 0.1 ? YELLOW : GREEN;
                   return (
                     <div key={key}>
@@ -2234,7 +2395,7 @@ export const TrafficAnalyzer = () => {
                   <div style={{ marginTop: 16, fontWeight: 700, color: "#4589FF" }}>RESOURCE FORECASTS</div>
                   <div>CPU:    Observed High=<span style={{ color: getResourceColor(cpu.high) }}>{round(cpu.high)}%</span>  →  Forecast High=<span style={{ color: getResourceColor(cpuForecast.high) }}>{round(cpuForecast.high)}%</span>  |  Headroom=<span style={{ color: getProvisioningColor(cpuProvisioning) }}>{round(cpuProvisioning)}%</span></div>
                   <div>Memory: Observed High=<span style={{ color: getResourceColor(memory.high) }}>{round(memory.high)}%</span>  →  Forecast High=<span style={{ color: getResourceColor(memForecast.high) }}>{round(memForecast.high)}%</span>  |  Headroom=<span style={{ color: getProvisioningColor(memProvisioning) }}>{round(memProvisioning)}%</span></div>
-                  <div>Disk:   Observed High=<span style={{ color: getResourceColor(disk.high) }}>{round(disk.high)}%</span>  →  Forecast High=<span style={{ color: getResourceColor(diskForecast.high) }}>{round(diskForecast.high)}%</span>  |  Headroom=<span style={{ color: getProvisioningColor(diskProvisioning) }}>{round(diskProvisioning)}%</span></div>
+                  <div>Net I/O: Observed High=<span style={{ color: getResourceColor(net.high) }}>{round(net.high)}%</span>  →  Forecast High=<span style={{ color: getResourceColor(netForecast.high) }}>{round(netForecast.high)}%</span>  |  Headroom=<span style={{ color: getProvisioningColor(netProvisioning) }}>{round(netProvisioning)}%</span></div>
                   <div style={{ marginTop: 16, fontWeight: 700, color: "#4589FF" }}>RIGHT-SIZING SUMMARY</div>
                   <div><span style={{ color: RED }}>Under-Provisioned: {rightSizingData.filter((r) => r.Status === "Under-Provisioned").length}</span> | <span style={{ color: YELLOW }}>Over-Provisioned: {rightSizingData.filter((r) => r.Status === "Over-Provisioned").length}</span> | <span style={{ color: GREEN }}>Optimal: {rightSizingData.filter((r) => r.Status === "Optimal").length}</span> | <span style={{ color: "#8899bb" }}>Low Correlation: {activeHosts.length - rightSizingData.length}</span></div>
                   <div style={{ marginTop: 16, fontWeight: 700, color: "#4589FF" }}>SATURATION RISK</div>
@@ -2280,9 +2441,9 @@ export const TrafficAnalyzer = () => {
                     "MEM High (then)": b.memHigh,
                     "MEM High (now)": round(memory.high),
                     "MEM Δ": round(memory.high - b.memHigh),
-                    "Disk High (then)": b.diskHigh,
-                    "Disk High (now)": round(disk.high),
-                    "Disk Δ": round(disk.high - b.diskHigh),
+                    "Net I/O High (then)": b.netHigh,
+                    "Net I/O High (now)": round(net.high),
+                    "Net I/O Δ": round(net.high - b.netHigh),
                   }))}
                   columns={[
                     { id: "name", header: "Baseline", accessor: "Name" },
@@ -2293,9 +2454,9 @@ export const TrafficAnalyzer = () => {
                     { id: "memThen", header: "MEM (then)", accessor: "MEM High (then)", columnType: "number" as const },
                     { id: "memNow", header: "MEM (now)", accessor: "MEM High (now)", columnType: "number" as const },
                     { id: "memD", header: "MEM Δ", accessor: "MEM Δ", columnType: "number" as const, thresholds: [{ comparator: "greater-than" as const, value: 0, backgroundColor: RED, color: "#000" }, { comparator: "less-than-or-equal-to" as const, value: 0, backgroundColor: GREEN, color: "#000" }] },
-                    { id: "diskThen", header: "Disk (then)", accessor: "Disk High (then)", columnType: "number" as const },
-                    { id: "diskNow", header: "Disk (now)", accessor: "Disk High (now)", columnType: "number" as const },
-                    { id: "diskD", header: "Disk Δ", accessor: "Disk Δ", columnType: "number" as const, thresholds: [{ comparator: "greater-than" as const, value: 0, backgroundColor: RED, color: "#000" }, { comparator: "less-than-or-equal-to" as const, value: 0, backgroundColor: GREEN, color: "#000" }] },
+                    { id: "netThen", header: "Net I/O (then)", accessor: "Net I/O High (then)", columnType: "number" as const },
+                    { id: "netNow", header: "Net I/O (now)", accessor: "Net I/O High (now)", columnType: "number" as const },
+                    { id: "netD", header: "Net I/O Δ", accessor: "Net I/O Δ", columnType: "number" as const, thresholds: [{ comparator: "greater-than" as const, value: 0, backgroundColor: RED, color: "#000" }, { comparator: "less-than-or-equal-to" as const, value: 0, backgroundColor: GREEN, color: "#000" }] },
                   ]}
                   sortable resizable
                 />
@@ -2323,7 +2484,7 @@ export const TrafficAnalyzer = () => {
                 <Strong>Metric</Strong>
                 <Select value={newAlertMetric} onChange={(val) => { if (val) setNewAlertMetric(val as string); }}>
                   <Select.Content>
-                    {["Forecast CPU High", "Forecast MEM High", "Forecast Disk High", "Observed CPU High", "Observed MEM High"].map((m) => (
+                    {["Forecast CPU High", "Forecast MEM High", "Forecast Net I/O High", "Observed CPU High", "Observed MEM High"].map((m) => (
                       <Select.Option key={m} value={m}>{m}</Select.Option>
                     ))}
                   </Select.Content>
@@ -2387,5 +2548,6 @@ export const TrafficAnalyzer = () => {
       </Tabs>
       </Flex>
     </Flex>
+    </DTIntelligenceContext.Provider>
   );
 };
