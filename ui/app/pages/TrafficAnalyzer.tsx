@@ -20,6 +20,7 @@ import {
   hostListQuery,
   hostGroupListQuery,
   hostsForGroupQuery,
+  resolveHostScope,
   metricsQuery,
   cpuByHostQuery,
   memoryByHostQuery,
@@ -41,8 +42,9 @@ const TRAFFIC_CHANGE_OPTIONS = [
 ];
 
 const DEFAULT_PROVISION_GOAL = 80;
+const DEFAULT_NET_PROVISION_GOAL = 100_000_000;
 const DEFAULT_TOP_N = 100;
-const DEFAULT_TRAFFIC_METRIC = "dt.host.cpu.system";
+const DEFAULT_TRAFFIC_METRIC = "dt.host.net.nic.bytes_rx";
 
 const TAB_DEFINITIONS = [
   { id: "overview", title: "Overview" },
@@ -691,6 +693,8 @@ export const TrafficAnalyzer = () => {
   const [helpOpen, setHelpOpen] = useState(false);
   const [tempTopN, setTempTopN] = useState<number>(DEFAULT_TOP_N);
   const [tempProvisionGoal, setTempProvisionGoal] = useState<number>(DEFAULT_PROVISION_GOAL);
+  const [netProvisionGoal, setNetProvisionGoal] = useState<number>(DEFAULT_NET_PROVISION_GOAL);
+  const [tempNetProvisionGoal, setTempNetProvisionGoal] = useState<number>(DEFAULT_NET_PROVISION_GOAL);
   const [tempTrafficMetric, setTempTrafficMetric] = useState<string>(DEFAULT_TRAFFIC_METRIC);
   const [tabConfig, setTabConfig] = useState<TabConfig[]>(DEFAULT_TAB_CONFIG);
   const [tempTabConfig, setTempTabConfig] = useState<TabConfig[]>(DEFAULT_TAB_CONFIG);
@@ -747,24 +751,21 @@ export const TrafficAnalyzer = () => {
     return Array.isArray(arr) ? arr.filter((h): h is string => typeof h === "string") : [];
   }, [hostList.data]);
 
-  // Clear selected hosts that are no longer in the filtered list
-  const validSelectedHosts = useMemo(() => {
-    if (selectedHosts.length === 0) return [];
-    return selectedHosts.filter((h) => hostOptions.includes(h));
-  }, [selectedHosts, hostOptions]);
-
-  const activeHosts = validSelectedHosts.length > 0 ? validSelectedHosts : hostOptions;
+  const hostScope = useMemo(() => resolveHostScope(selectedHostGroups, selectedHosts, hostOptions, hostList.isSuccess),
+    [selectedHostGroups, selectedHosts, hostOptions, hostList.isSuccess]);
+  const activeHosts = hostScope.hosts;
+  const hostScopeReady = hostScope.ready;
 
   // Single metrics query (replaces separate CPU/Memory/Disk queries)
-  const metricsResult = useDql({ query: metricsQuery(activeHosts, timeframeDays, trafficMetric) });
+  const metricsResult = useDql({ query: metricsQuery(activeHosts, timeframeDays, trafficMetric) }, { enabled: hostScopeReady });
 
   // Table queries with per-host PCC
-  const cpuByHost = useDql({ query: cpuByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) });
-  const memByHost = useDql({ query: memoryByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) });
-  const netByHost = useDql({ query: networkByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) });
+  const cpuByHost = useDql({ query: cpuByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) }, { enabled: hostScopeReady });
+  const memByHost = useDql({ query: memoryByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) }, { enabled: hostScopeReady });
+  const netByHost = useDql({ query: networkByHostQuery(activeHosts, topN, timeframeDays, trafficMetric) }, { enabled: hostScopeReady });
 
   // Analytics query
-  const analyticsResult = useDql({ query: analyticsQuery(activeHosts, timeframeDays, trafficMetric) });
+  const analyticsResult = useDql({ query: analyticsQuery(activeHosts, timeframeDays, trafficMetric) }, { enabled: hostScopeReady });
 
   const isLoading = metricsResult.isLoading;
 
@@ -818,7 +819,11 @@ export const TrafficAnalyzer = () => {
   // Provisioning (PCC-weighted)
   const cpuProvisioning = provisionGoal - cpuForecast.high * cpuPCC;
   const memProvisioning = provisionGoal - memForecast.high * memPCC;
-  const netProvisioning = provisionGoal - netForecast.high * netPCC;
+  const netProvisioning = netProvisionGoal - netForecast.high * netPCC;
+  // Net I/O provisioning as % of provision goal (for display, consistent with CPU/Memory)
+  const netProvisioningPct = netProvisionGoal > 0 ? (Math.round(netProvisioning / netProvisionGoal * 100) || 0) : 0;
+  // Net I/O forecast as % of provision goal (for gauge display); clamp to 0 so gauge never shows -0%
+  const netFcGaugePct = netProvisionGoal > 0 ? Math.min(100, Math.max(0, Math.round(netForecast.high * netPCC / netProvisionGoal * 100))) : 0;
 
 
 
@@ -845,9 +850,9 @@ export const TrafficAnalyzer = () => {
     { category: "Observed Low", value: round(net.low), color: "#134FC9" },
     { category: "Observed Average", value: round(net.avg), color: "#134FC9" },
     { category: "Observed High", value: round(net.high), color: "#134FC9" },
-    { category: "Forecast Low", value: round(netForecast.low), color: getResourceColor(netForecast.low) },
-    { category: "Forecast Average", value: round(netForecast.avg), color: getResourceColor(netForecast.avg) },
-    { category: "Forecast High", value: round(netForecast.high), color: getResourceColor(netForecast.high) },
+    { category: "Forecast Low", value: round(netForecast.low), color: "#00D26A" },
+    { category: "Forecast Average", value: round(netForecast.avg), color: "#00D26A" },
+    { category: "Forecast High", value: round(netForecast.high), color: "#00D26A" },
   ], [net, netForecast]);
 
   // Table data with PCC-based forecasted columns
@@ -877,13 +882,14 @@ export const TrafficAnalyzer = () => {
       const pcc = num(r["Pearson Correlation Coefficient"]);
       const obs = { low: num(r["Observed Net I/O Low"]), avg: num(r["Observed Net I/O Avg"]), high: num(r["Observed Net I/O High"]), change: num(r["netBytes.PercentChange"]) };
       const fc = forecastForHost(obs, trafficChangePercent, traffic.change, pcc);
-      return { "Host Name": r["Host Name"] as string, "PCC": round(pcc), "Observed Net I/O Low": round(obs.low), "Observed Net I/O Avg": round(obs.avg), "Observed Net I/O High": round(obs.high), "Forecast Net I/O Low": round(fc.low), "Forecast Net I/O Avg": round(fc.avg), "Forecast Net I/O High": round(fc.high), Provisioning: round(provisionGoal - fc.high) };
+      return { "Host Name": r["Host Name"] as string, "PCC": round(pcc), "Observed Net I/O Low": round(obs.low), "Observed Net I/O Avg": round(obs.avg), "Observed Net I/O High": round(obs.high), "Forecast Net I/O Low": round(fc.low), "Forecast Net I/O Avg": round(fc.avg), "Forecast Net I/O High": round(fc.high), Provisioning: netProvisionGoal > 0 ? Math.round((netProvisionGoal - fc.high) / netProvisionGoal * 100) : 0 };
     });
-  }, [netByHost.data, trafficChangePercent, traffic.change, metrics, provisionGoal]);
+  }, [netByHost.data, trafficChangePercent, traffic.change, metrics, netProvisionGoal]);
 
   const handleSaveSettings = () => {
     setTopN(tempTopN);
     setProvisionGoal(tempProvisionGoal);
+    setNetProvisionGoal(tempNetProvisionGoal > 0 ? tempNetProvisionGoal : DEFAULT_NET_PROVISION_GOAL);
     setTrafficMetric(tempTrafficMetric.trim() || DEFAULT_TRAFFIC_METRIC);
     setTabConfig(tempTabConfig);
     setSettingsOpen(false);
@@ -908,15 +914,15 @@ export const TrafficAnalyzer = () => {
       const memFc = m ? m["Forecast MEM High"] : 0;
       const netCurrent = d ? d["Observed Net I/O High"] : 0;
       const netFc = d ? d["Forecast Net I/O High"] : 0;
-      const daysToSat = (current: number, fc: number) => {
+      const daysToSat = (current: number, fc: number, goal = provisionGoal) => {
         if (fc <= current || fc <= 0) return Infinity;
         const ratePerDay = (fc - current) / (timeframeDays || 7);
-        const gap = provisionGoal - current;
+        const gap = goal - current;
         return ratePerDay > 0 && gap > 0 ? Math.round(gap / ratePerDay) : Infinity;
       };
       const cpuDays = daysToSat(cpuCurrent, cpuFc);
       const memDays = daysToSat(memCurrent, memFc);
-      const netDays = daysToSat(netCurrent, netFc);
+      const netDays = daysToSat(netCurrent, netFc, netProvisionGoal);
       const minDays = Math.min(cpuDays, memDays, netDays);
       return {
         "Host Name": h,
@@ -930,7 +936,7 @@ export const TrafficAnalyzer = () => {
         _minDays: minDays,
       };
     }).sort((a, b) => (a._minDays === Infinity ? 999999 : a._minDays) - (b._minDays === Infinity ? 999999 : b._minDays));
-  }, [cpuTableData, memTableData, netTableData, provisionGoal, timeframeDays]);
+  }, [cpuTableData, memTableData, netTableData, provisionGoal, netProvisionGoal, timeframeDays]);
 
   // --- What-If Scenarios ---
   const scenarioResults = useMemo(() => {
@@ -947,10 +953,10 @@ export const TrafficAnalyzer = () => {
         "MEM High": round(mf.high),
         "MEM Prov.": round(provisionGoal - mf.high * memPCC),
         "Net I/O High": round(nf.high),
-        "Net I/O Prov.": round(provisionGoal - nf.high * netPCC),
+        "Net I/O Prov.": netProvisionGoal > 0 ? Math.round((netProvisionGoal - nf.high * netPCC) / netProvisionGoal * 100) : 0,
       };
     });
-  }, [scenarios, metrics, cpu, memory, net, traffic.change, cpuPCC, memPCC, netPCC, provisionGoal]);
+  }, [scenarios, metrics, cpu, memory, net, traffic.change, cpuPCC, memPCC, netPCC, provisionGoal, netProvisionGoal]);
 
   const addScenario = useCallback(() => {
     if (!newScenarioName.trim()) return;
@@ -1439,7 +1445,7 @@ export const TrafficAnalyzer = () => {
           <Button variant="default" onClick={() => setHelpOpen(true)}>
             <Button.Prefix><HelpIcon /></Button.Prefix>
           </Button>
-          <Button variant="default" onClick={() => { setTempTopN(topN); setTempProvisionGoal(provisionGoal); setTempTrafficMetric(trafficMetric); setTempTabConfig([...tabConfig]); setSettingsOpen(true); }}>
+          <Button variant="default" onClick={() => { setTempTopN(topN); setTempProvisionGoal(provisionGoal); setTempNetProvisionGoal(netProvisionGoal); setTempTrafficMetric(trafficMetric); setTempTabConfig([...tabConfig]); setSettingsOpen(true); }}>
             <Button.Prefix><SettingIcon /></Button.Prefix>
           </Button>
         </div>
@@ -1447,7 +1453,15 @@ export const TrafficAnalyzer = () => {
       </div>
 
       <Flex flexDirection="column" padding={16} gap={16}>
-      {dtIntelligenceEnabled && <DTIWrapper buildPrompt={buildDTPrompt} />}
+      {hostGroupList.isError && <div role="alert">Could not load host groups: {hostGroupList.error.message}</div>}
+      {hostList.isError && <div role="alert">Could not load hosts: {hostList.error.message}. {hostScopeReady ? "Metrics are not filtered by host." : "Analysis is paused until the host selection is available."}</div>}
+      {hostList.isSuccess && hostOptions.length === 0 && <div role="status">No Smartscape hosts were found{selectedHostGroups.length ? " in the selected host groups" : ""}. {hostScopeReady ? "Metrics are not filtered by host." : "Analysis is paused; choose another host group."}</div>}
+      {!hostScopeReady && !hostList.isError && !hostList.isSuccess && <div role="status">Loading the selected host scope…</div>}
+      {!hostScopeReady && hostList.isSuccess && hostOptions.length > 0 && <div role="status">The selected host is no longer available. Update the host selection to continue.</div>}
+      {hostScopeReady && metricsResult.isError && <div role="alert">Could not load metrics for the selected hosts: {metricsResult.error.message}</div>}
+      {hostScopeReady && [cpuByHost, memByHost, netByHost].filter(result => result.isError).map((result, index) =>
+        result.isError && <div role="alert" key={index}>Could not load a host analysis: {result.error.message}</div>)}
+      {dtIntelligenceEnabled && hostScopeReady && <DTIWrapper buildPrompt={buildDTPrompt} />}
 
       {/* Help Modal */}
       <Modal
@@ -1487,7 +1501,7 @@ export const TrafficAnalyzer = () => {
           <h3>Filters</h3>
           <ul>
             <li><strong>Traffic Percentage Slider</strong> — Simulates a traffic increase/decrease. All forecast values update dynamically.</li>
-            <li><strong>Host Group</strong> — Filter hosts by host group. Selecting a group restricts the Host dropdown to hosts in that group.</li>
+            <li><strong>Host Group</strong> — Filter hosts by host group. Hosts and groups require Smartscape read access. Query errors are shown, and analysis pauses if a selected group cannot be resolved. Tables show the host ID when its name is unavailable.</li>
             <li><strong>Host</strong> — Select specific hosts to analyze. If none selected, all hosts (or hosts in the selected group) are included.</li>
             <li><strong>Timeframe</strong> — Analysis window (1–365 days). All metrics and tables use this time range.</li>
             <li><strong>Settings (⚙)</strong> — Configure Provisioning Goal (default {DEFAULT_PROVISION_GOAL}%), Top N (max entities per table), and Traffic Metric (the Dynatrace metric used as the traffic proxy, default <code>{DEFAULT_TRAFFIC_METRIC}</code>).</li>
@@ -1691,8 +1705,13 @@ export const TrafficAnalyzer = () => {
             </label>
           </div>
           <Flex flexDirection="column" gap={4}>
-            <Strong>Provisioning Goal (%)</Strong>
+            <Strong>Provisioning Goal - CPU &amp; Memory (%)</Strong>
             <NumberInput value={tempProvisionGoal} onChange={(val) => setTempProvisionGoal(val ?? DEFAULT_PROVISION_GOAL)} min={1} max={100} />
+          </Flex>
+          <Flex flexDirection="column" gap={4}>
+            <Strong>Provisioning Goal - Network I/O (bytes/s)</Strong>
+            <div style={{ fontSize: 12, color: "#aaa" }}>Threshold in bytes/s. Default 100,000,000 = 100 MB/s (80% of 1 Gbps NIC).</div>
+            <NumberInput value={tempNetProvisionGoal} onChange={(val) => setTempNetProvisionGoal(val ?? DEFAULT_NET_PROVISION_GOAL)} min={1} />
           </Flex>
           <Flex flexDirection="column" gap={4}>
             <Strong>Top N (entities per table)</Strong>
@@ -1722,9 +1741,9 @@ export const TrafficAnalyzer = () => {
         </Flex>
       </Modal>
 
-      {isLoading && <LoadingState />}
+      {hostScopeReady && isLoading && <LoadingState />}
 
-      <Tabs selectedIndex={activeTabIndex} onChange={(idx) => setActiveTabIndex(idx)}>
+      {hostScopeReady && !metricsResult.isError && <Tabs selectedIndex={activeTabIndex} onChange={(idx) => setActiveTabIndex(idx)}>
         {tabConfig.filter((tc) => tc.visible).map((tc) => {
           switch (tc.id) {
             case "overview": return (
@@ -1789,7 +1808,7 @@ export const TrafficAnalyzer = () => {
                 </Flex>
                 <Flex gap={8} alignItems="stretch">
                   <div style={{ flex: 1, border: TILE_BORDER, borderRadius: 10, padding: 8, background: TILE_BG, boxShadow: TILE_SHADOW }}>
-                    <GaugeChart value={round(netForecast.high * netPCC)} max={100} unit="percent" height={180}>
+                    <GaugeChart value={netFcGaugePct} max={100} unit="percent" height={180}>
                       <GaugeChart.Label>Network I/O</GaugeChart.Label>
                       <GaugeChart.ColorRule comparator="greater-or-equal" matchValue={0} color="#00D26A" />
                       <GaugeChart.ColorRule comparator="greater-or-equal" matchValue={80} color="#FCD53F" />
@@ -1800,7 +1819,7 @@ export const TrafficAnalyzer = () => {
                   </div>
                   <div style={{ flex: 1, border: TILE_BORDER, borderRadius: 10, padding: 8, display: "flex", alignItems: "center", textAlign: "center", background: TILE_BG, boxShadow: TILE_SHADOW }}>
                     <div style={{ width: "100%", height: 80 }}>
-                      <SingleValue data={round(netProvisioning)} label="Net I/O Provisioning" unit="%" color={getProvisioningColor(netProvisioning)} />
+                      <SingleValue data={netProvisioningPct} label="Net I/O Provisioning" unit="%" color={getProvisioningColor(netProvisioningPct)} />
                     </div>
                   </div>
                 </Flex>
@@ -1843,10 +1862,7 @@ export const TrafficAnalyzer = () => {
             <Heading level={6}>Network I/O Observed (Blue) vs Forecast (Green)</Heading>
             <CategoricalBarChart data={netBarData} height={250} layout="horizontal">
               <CategoricalBarChart.Legend hidden />
-              <CategoricalBarChart.ValueAxis label="%" max={100} />
-              <CategoricalBarChart.ThresholdIndicator data={{ min: 0, max: 80 }} color="#00D26A" />
-              <CategoricalBarChart.ThresholdIndicator data={{ min: 80, max: 90 }} color="#FCD53F" />
-              <CategoricalBarChart.ThresholdIndicator data={{ min: 90, max: 100 }} color="#F8312F" />
+              <CategoricalBarChart.ValueAxis label="B/s" />
             </CategoricalBarChart>
           </Flex>
         </Tab>
@@ -1877,9 +1893,9 @@ export const TrafficAnalyzer = () => {
             </Flex>
             <Heading level={6}>Network I/O</Heading>
             <Flex gap={8} flexWrap="wrap">
-              <MetricCard label="Net I/O Low" value={net.low} unit="%" color={getResourceColor(net.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Net I/O Avg" value={net.avg} unit="%" color={getResourceColor(net.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Net I/O High" value={net.high} unit="%" color={getResourceColor(net.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Low" value={net.low} color={getResourceColor(net.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Avg" value={net.avg} color={getResourceColor(net.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O High" value={net.high} color={getResourceColor(net.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
               <MetricCard label="Net I/O Change" value={net.change} unit="%" color={getChangeColor(net.change)} bordered style={{ flex: 1, maxWidth: "none" }} />
             </Flex>
           </Flex>
@@ -1910,9 +1926,9 @@ export const TrafficAnalyzer = () => {
             </Flex>
             <Heading level={6}>Network I/O</Heading>
             <Flex gap={8} flexWrap="wrap">
-              <MetricCard label="Net I/O Low" value={netForecast.low} unit="%" color={getResourceColor(netForecast.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Net I/O Avg" value={netForecast.avg} unit="%" color={getResourceColor(netForecast.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
-              <MetricCard label="Net I/O High" value={netForecast.high} unit="%" color={getResourceColor(netForecast.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Low" value={netForecast.low} color={getResourceColor(netForecast.low)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O Avg" value={netForecast.avg} color={getResourceColor(netForecast.avg)} bordered style={{ flex: 1, maxWidth: "none" }} />
+              <MetricCard label="Net I/O High" value={netForecast.high} color={getResourceColor(netForecast.high)} bordered style={{ flex: 1, maxWidth: "none" }} />
               <MetricCard label="% Change (High)" value={netForecast.percentChange} unit="%" color={getChangeColor(netForecast.percentChange)} bordered style={{ flex: 1, maxWidth: "none" }} />
             </Flex>
           </Flex>
@@ -2395,7 +2411,7 @@ export const TrafficAnalyzer = () => {
                   <div style={{ marginTop: 16, fontWeight: 700, color: "#4589FF" }}>RESOURCE FORECASTS</div>
                   <div>CPU:    Observed High=<span style={{ color: getResourceColor(cpu.high) }}>{round(cpu.high)}%</span>  →  Forecast High=<span style={{ color: getResourceColor(cpuForecast.high) }}>{round(cpuForecast.high)}%</span>  |  Headroom=<span style={{ color: getProvisioningColor(cpuProvisioning) }}>{round(cpuProvisioning)}%</span></div>
                   <div>Memory: Observed High=<span style={{ color: getResourceColor(memory.high) }}>{round(memory.high)}%</span>  →  Forecast High=<span style={{ color: getResourceColor(memForecast.high) }}>{round(memForecast.high)}%</span>  |  Headroom=<span style={{ color: getProvisioningColor(memProvisioning) }}>{round(memProvisioning)}%</span></div>
-                  <div>Net I/O: Observed High=<span style={{ color: getResourceColor(net.high) }}>{round(net.high)}%</span>  →  Forecast High=<span style={{ color: getResourceColor(netForecast.high) }}>{round(netForecast.high)}%</span>  |  Headroom=<span style={{ color: getProvisioningColor(netProvisioning) }}>{round(netProvisioning)}%</span></div>
+                  <div>Net I/O: Observed High=<span style={{ color: getResourceColor(net.high) }}>{round(net.high)}</span>  →  Forecast High=<span style={{ color: getResourceColor(netForecast.high) }}>{round(netForecast.high)}</span>  |  Headroom=<span style={{ color: getProvisioningColor(netProvisioningPct) }}>{netProvisioningPct}%</span></div>
                   <div style={{ marginTop: 16, fontWeight: 700, color: "#4589FF" }}>RIGHT-SIZING SUMMARY</div>
                   <div><span style={{ color: RED }}>Under-Provisioned: {rightSizingData.filter((r) => r.Status === "Under-Provisioned").length}</span> | <span style={{ color: YELLOW }}>Over-Provisioned: {rightSizingData.filter((r) => r.Status === "Over-Provisioned").length}</span> | <span style={{ color: GREEN }}>Optimal: {rightSizingData.filter((r) => r.Status === "Optimal").length}</span> | <span style={{ color: "#8899bb" }}>Low Correlation: {activeHosts.length - rightSizingData.length}</span></div>
                   <div style={{ marginTop: 16, fontWeight: 700, color: "#4589FF" }}>SATURATION RISK</div>
@@ -2545,7 +2561,7 @@ export const TrafficAnalyzer = () => {
             ); default: return null;
           }
         })}
-      </Tabs>
+      </Tabs>}
       </Flex>
     </Flex>
     </DTIntelligenceContext.Provider>

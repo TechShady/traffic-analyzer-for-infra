@@ -1,6 +1,6 @@
 {
   "name": "traffic-analyzer-infra-app",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "A starting project with routing, fetching data, and charting",
   "scripts": {
     "build": "dt-app build",
@@ -21,6 +21,7 @@
   "license": "ISC",
   "dependencies": {
     "@dynatrace-sdk/app-environment": "^1.1.4",
+    "@dynatrace-sdk/client-davis-copilot": "^1.0.0",
     "@dynatrace-sdk/client-query": "^1.21.2",
     "@dynatrace-sdk/error-handlers": "^1.3.1",
     "@dynatrace-sdk/navigation": "^2.2.0",

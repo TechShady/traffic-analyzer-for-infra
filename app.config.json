@@ -3,7 +3,7 @@
   "environmentUrl": "https://guu84124.apps.dynatrace.com",
   "app": {
     "name": "Traffic Analyzer for Infrastructure",
-    "version": "0.25.15",
+    "version": "0.25.20",
     "description": "Not an official Dynatrace app. github.com/TechShady/traffic-analyzer-for-infra",
     "icon": "./assets/icon.svg",
     "id": "my.traffic.analyzer.infra.app",
@@ -12,6 +12,7 @@
       { "name": "storage:buckets:read", "comment": "default template" },
       { "name": "storage:metrics:read", "comment": "read host metrics" },
       { "name": "storage:entities:read", "comment": "read host entities" },
+      { "name": "storage:smartscape:read", "comment": "read Smartscape hosts and host groups" },
       { "name": "environment-api:metrics:read", "comment": "read metrics v2" },
       { "name": "storage:events:read", "comment": "read events" },
       { "name": "storage:system:read", "comment": "read system data" },

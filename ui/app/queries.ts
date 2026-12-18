@@ -25,56 +25,61 @@
  *  [18] Net.PCC
  */
 
+export function resolveHostScope(selectedGroups: string[], selectedHosts: string[], hostOptions: string[], loaded: boolean): { hosts: string[]; ready: boolean } {
+  const validHosts = selectedHosts.filter(host => hostOptions.includes(host));
+  return {
+    hosts: validHosts.length ? validHosts : hostOptions,
+    ready: (selectedGroups.length === 0 && selectedHosts.length === 0)
+      || (loaded && hostOptions.length > 0 && validHosts.length === selectedHosts.length),
+  };
+}
+
 function hostFilter(hosts: string[]): string {
   if (hosts.length === 0) return "";
-  const patterns = hosts.map((h) => `"${h}"`).join(", ");
-  return `
+  const patterns = hosts.map((h) => JSON.stringify(h)).join(", ");
+  return `,
     filter:{
-      dt.entity.host in [
-        fetch dt.entity.host
-        | filter matchesValue(entity.name, ${patterns})
+      dt.smartscape.host in [
+        smartscapeNodes HOST
+        | filter matchesValue(name, ${patterns})
         | fields id
       ]
     }`;
 }
 
 export function hostListQuery(): string {
-  return `fetch dt.entity.host
-| fields entity.name
-| filterOut isNull(entity.name)
-| sort entity.name asc
-| summarize distinctHostNames = collectDistinct(entity.name)`;
+  return `smartscapeNodes HOST
+| filterOut isNull(name)
+| sort name asc
+| summarize distinctHostNames = collectDistinct(name)`;
 }
 
 export function hostGroupListQuery(): string {
-  return `fetch dt.entity.host_group
-| fields entity.name
-| filterOut isNull(entity.name)
-| sort entity.name asc
-| summarize distinctGroupNames = collectDistinct(entity.name)`;
+  return `smartscapeNodes HOST
+| filterOut isNull(dt.host_group.id)
+| sort dt.host_group.id asc
+| summarize distinctGroupNames = collectDistinct(dt.host_group.id)`;
 }
 
 export function hostsForGroupQuery(groupNames: string[]): string {
-  const patterns = groupNames.map((g) => `"${g}"`).join(", ");
-  return `fetch dt.entity.host
-| fieldsAdd hostGroupName = entityAttr(id, "hostGroupName", type:"dt.entity.host")
-| filter matchesValue(hostGroupName, ${patterns})
-| fields entity.name
-| filterOut isNull(entity.name)
-| sort entity.name asc
-| summarize distinctHostNames = collectDistinct(entity.name)`;
+  const patterns = groupNames.map((g) => JSON.stringify(g)).join(", ");
+  return `smartscapeNodes HOST
+| filter matchesValue(dt.host_group.id, ${patterns})
+| filterOut isNull(name)
+| sort name asc
+| summarize distinctHostNames = collectDistinct(name)`;
 }
 
 /**
  * Single metrics query that computes all observed stats + PCC for each resource.
  * This replaces the separate cpuStats/memoryStats/diskStats queries.
  */
-export function metricsQuery(hosts: string[], timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
+export function metricsQuery(hosts: string[], timeframeDays: number = 7, trafficMetric: string = "dt.host.net.nic.bytes_rx"): string {
   return `timeseries {
 Traffic = avg(${trafficMetric}),
 Metric1 = avg(dt.host.cpu.usage),
 Metric2 = avg(dt.host.memory.usage),
-Metric3 = avg(dt.host.net.nic.bytes_tx),${hostFilter(hosts)}
+Metric3 = avg(dt.host.net.nic.bytes_tx)${hostFilter(hosts)}
 },
 from: -${timeframeDays}d,
 interval: 5m
@@ -126,9 +131,9 @@ interval: 5m
 /**
  * CPU by host query with per-host PCC computation.
  */
-export function cpuByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
+export function cpuByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.net.nic.bytes_rx"): string {
   return `timeseries {
-  cpuUsage = avg(dt.host.cpu.usage), Traffic = avg(${trafficMetric}),${hostFilter(hosts)}, by:{dt.entity.host}
+  cpuUsage = avg(dt.host.cpu.usage), Traffic = avg(${trafficMetric})${hostFilter(hosts)}, by:{dt.smartscape.host}
 },
 union: TRUE,
 from: -${timeframeDays}d,
@@ -144,7 +149,7 @@ interval: 5m
 | fieldsAdd cpuUsage.AvgLowerThanMedian = arrayAvg(iCollectArray(if(cpuUsage[] < cpuUsage.Median, cpuUsage[], else: null)))
 | fieldsAdd cpuUsage.AvgHigherThanMedian = arrayAvg(iCollectArray(if(cpuUsage[] > cpuUsage.Median, cpuUsage[], else: null)))
 | fieldsAdd cpuUsage.PercentChange = 100 * (cpuUsage.AvgHigherThanMedian - cpuUsage.AvgLowerThanMedian) / (cpuUsage.AvgLowerThanMedian)
-| fields dt.entity.host, \`Host Name\` = entityName(dt.entity.host), \`Pearson Correlation Coefficient\` = cpuUsage.PCC, \`Observed CPU Low\` = cpuUsage.AvgLowerThanMedian, \`Observed CPU Avg\` = cpuUsage.Median, \`Observed CPU High\` = cpuUsage.AvgHigherThanMedian, cpuUsage.PercentChange
+| fields dt.smartscape.host, \`Host Name\` = coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), \`Pearson Correlation Coefficient\` = cpuUsage.PCC, \`Observed CPU Low\` = cpuUsage.AvgLowerThanMedian, \`Observed CPU Avg\` = cpuUsage.Median, \`Observed CPU High\` = cpuUsage.AvgHigherThanMedian, cpuUsage.PercentChange
 | sort \`Pearson Correlation Coefficient\` desc
 | filterOut isNull(\`Pearson Correlation Coefficient\`)
 | limit ${topN}`;
@@ -153,9 +158,9 @@ interval: 5m
 /**
  * Memory by host query with per-host PCC computation.
  */
-export function memoryByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
+export function memoryByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.net.nic.bytes_rx"): string {
   return `timeseries {
-  memUsage = avg(dt.host.memory.usage), Traffic = avg(${trafficMetric}),${hostFilter(hosts)}, by:{dt.entity.host}
+  memUsage = avg(dt.host.memory.usage), Traffic = avg(${trafficMetric})${hostFilter(hosts)}, by:{dt.smartscape.host}
 },
 union: TRUE,
 from: -${timeframeDays}d,
@@ -171,7 +176,7 @@ interval: 5m
 | fieldsAdd memUsage.AvgLowerThanMedian = arrayAvg(iCollectArray(if(memUsage[] < memUsage.Median, memUsage[], else: null)))
 | fieldsAdd memUsage.AvgHigherThanMedian = arrayAvg(iCollectArray(if(memUsage[] > memUsage.Median, memUsage[], else: null)))
 | fieldsAdd memUsage.PercentChange = 100 * (memUsage.AvgHigherThanMedian - memUsage.AvgLowerThanMedian) / (memUsage.AvgLowerThanMedian)
-| fields dt.entity.host, \`Host Name\` = entityName(dt.entity.host), \`Pearson Correlation Coefficient\` = memUsage.PCC, \`Observed MEM Low\` = memUsage.AvgLowerThanMedian, \`Observed MEM Avg\` = memUsage.Median, \`Observed MEM High\` = memUsage.AvgHigherThanMedian, memUsage.PercentChange
+| fields dt.smartscape.host, \`Host Name\` = coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), \`Pearson Correlation Coefficient\` = memUsage.PCC, \`Observed MEM Low\` = memUsage.AvgLowerThanMedian, \`Observed MEM Avg\` = memUsage.Median, \`Observed MEM High\` = memUsage.AvgHigherThanMedian, memUsage.PercentChange
 | sort \`Pearson Correlation Coefficient\` desc
 | filterOut isNull(\`Pearson Correlation Coefficient\`)
 | limit ${topN}`;
@@ -180,9 +185,9 @@ interval: 5m
 /**
  * Network I/O by host query with per-host PCC computation.
  */
-export function networkByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
+export function networkByHostQuery(hosts: string[], topN: number, timeframeDays: number = 7, trafficMetric: string = "dt.host.net.nic.bytes_rx"): string {
   return `timeseries {
-  netBytes = avg(dt.host.net.nic.bytes_tx), Traffic = avg(${trafficMetric}),${hostFilter(hosts)}, by:{dt.entity.host}
+  netBytes = avg(dt.host.net.nic.bytes_tx), Traffic = avg(${trafficMetric})${hostFilter(hosts)}, by:{dt.smartscape.host}
 },
 union: TRUE,
 from: -${timeframeDays}d,
@@ -198,7 +203,7 @@ interval: 5m
 | fieldsAdd netBytes.AvgLowerThanMedian = arrayAvg(iCollectArray(if(netBytes[] < netBytes.Median, netBytes[], else: null)))
 | fieldsAdd netBytes.AvgHigherThanMedian = arrayAvg(iCollectArray(if(netBytes[] > netBytes.Median, netBytes[], else: null)))
 | fieldsAdd netBytes.PercentChange = 100 * (netBytes.AvgHigherThanMedian - netBytes.AvgLowerThanMedian) / (netBytes.AvgLowerThanMedian)
-| fields dt.entity.host, \`Host Name\` = entityName(dt.entity.host), \`Pearson Correlation Coefficient\` = netBytes.PCC, \`Observed Net I/O Low\` = netBytes.AvgLowerThanMedian, \`Observed Net I/O Avg\` = netBytes.Median, \`Observed Net I/O High\` = netBytes.AvgHigherThanMedian, netBytes.PercentChange
+| fields dt.smartscape.host, \`Host Name\` = coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), \`Pearson Correlation Coefficient\` = netBytes.PCC, \`Observed Net I/O Low\` = netBytes.AvgLowerThanMedian, \`Observed Net I/O Avg\` = netBytes.Median, \`Observed Net I/O High\` = netBytes.AvgHigherThanMedian, netBytes.PercentChange
 | sort \`Pearson Correlation Coefficient\` desc
 | filterOut isNull(\`Pearson Correlation Coefficient\`)
 | limit ${topN}`;
@@ -331,12 +336,12 @@ export function forecastForHost(
  * Analytics query — returns raw timeseries arrays plus basic stats.
  * PCC, lag correlation, skewness, and CV are computed client-side.
  */
-export function analyticsQuery(hosts: string[], timeframeDays: number = 7, trafficMetric: string = "dt.host.cpu.system"): string {
+export function analyticsQuery(hosts: string[], timeframeDays: number = 7, trafficMetric: string = "dt.host.net.nic.bytes_rx"): string {
   return `timeseries {
 Traffic = avg(${trafficMetric}),
 Metric1 = avg(dt.host.cpu.usage),
 Metric2 = avg(dt.host.memory.usage),
-Metric3 = avg(dt.host.net.nic.bytes_tx),${hostFilter(hosts)}
+Metric3 = avg(dt.host.net.nic.bytes_tx)${hostFilter(hosts)}
 },
 from: -${timeframeDays}d,
 interval: 5m
