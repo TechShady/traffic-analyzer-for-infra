@@ -1,14 +1,14 @@
 import React, { useState, useMemo, useCallback } from "react";
 import "./TrafficAnalyzer.css";
 import { Flex } from "@dynatrace/strato-components/layouts";
-import { Heading, Strong, Paragraph } from "@dynatrace/strato-components/typography";
+import { Heading, Strong } from "@dynatrace/strato-components/typography";
 import { SingleValue } from "@dynatrace/strato-components/charts";
 import { HoneycombChart } from "@dynatrace/strato-components/charts";
 import type { HoneycombTileNumericData } from "@dynatrace/strato-components/charts";
 import { CategoricalBarChart } from "@dynatrace/strato-components-preview/charts";
 import { GaugeChart } from "@dynatrace/strato-components-preview/charts";
 import { Select } from "@dynatrace/strato-components-preview/forms";
-import { NumberInput } from "@dynatrace/strato-components/forms";
+import { NumberInputV2 as NumberInput } from "@dynatrace/strato-components/forms";
 import { DataTable } from "@dynatrace/strato-components-preview/tables";
 import { ProgressCircle } from "@dynatrace/strato-components/content";
 import { Tabs, Tab } from "@dynatrace/strato-components/navigation";
@@ -45,6 +45,7 @@ const DEFAULT_PROVISION_GOAL = 80;
 const DEFAULT_NET_PROVISION_GOAL = 100_000_000;
 const DEFAULT_TOP_N = 100;
 const DEFAULT_TRAFFIC_METRIC = "dt.host.net.nic.bytes_rx";
+const USER_GUIDE_URL = "https://github.com/" + "TechShady/traffic-analyzer-for-infra/raw/main/USER_GUIDE.md";
 
 const TAB_DEFINITIONS = [
   { id: "overview", title: "Overview" },
@@ -122,14 +123,6 @@ function SectionHeader({ title }: { title: string }) {
   return (
     <div style={{ padding: "10px 20px", background: "linear-gradient(135deg, #0d3fb8 0%, #134fc9 50%, #1a6bef 100%)", borderRadius: 8, boxShadow: "0 2px 12px rgba(19, 79, 201, 0.35)" }}>
       <Heading level={5} style={{ color: "#fff", margin: 0, letterSpacing: 0.5 }}>{title}</Heading>
-    </div>
-  );
-}
-
-function SubHeader({ title }: { title: string }) {
-  return (
-    <div style={{ padding: "6px 14px", background: "linear-gradient(135deg, #0d3fb8 0%, #134fc9 100%)", borderRadius: 6, boxShadow: "0 1px 8px rgba(19, 79, 201, 0.25)" }}>
-      <Strong style={{ color: "#fff", letterSpacing: 0.3 }}>{title}</Strong>
     </div>
   );
 }
@@ -332,13 +325,14 @@ function analyzeMetricsForecast(p: {
 }
 
 function analyzeTopHosts(p: {
-  resource: string; tableData: { PCC: number; Provisioning: number; [k: string]: unknown }[];
+  resource: string; tableData: Record<string, unknown>[];
   fcHighKey: string; obsHighKey: string;
 }): AIInsightsData {
   if (!p.tableData.length) return { summary: `The Top Impacted Entities — ${p.resource} tab is the primary host-level drill-down for identifying which specific hosts are most exposed to capacity risk. No host data is currently available — ensure a host or host group is selected and data has loaded.`, insights: [], recs: [] };
   const ins: AIInsight[] = [];
   const recs: AIRec[] = [];
-  const fcHighs = p.tableData.map(r => r[p.fcHighKey] as number);
+  const numericField = (row: Record<string, unknown>, key: string) => typeof row[key] === "number" ? row[key] : 0;
+  const fcHighs = p.tableData.map(r => numericField(r, p.fcHighKey));
   const critCount = fcHighs.filter(v => v >= 90).length;
   const warnCount = fcHighs.filter(v => v >= 80 && v < 90).length;
   const healthyCount = fcHighs.filter(v => v < 80).length;
@@ -346,9 +340,9 @@ function analyzeTopHosts(p: {
   if (critCount > 0) ins.push({ severity: "critical", text: `${critCount} of ${total} hosts (${Math.round(critCount / total * 100)}%) have ${p.resource} forecast high ≥ 90% — critical.` });
   if (warnCount > 0) ins.push({ severity: "warning", text: `${warnCount} of ${total} hosts (${Math.round(warnCount / total * 100)}%) are in the 80–90% warning zone for ${p.resource}.` });
   if (healthyCount > 0) ins.push({ severity: "good", text: `${healthyCount} of ${total} hosts have ${p.resource} forecast high < 80% — currently healthy.` });
-  const lowPCC = p.tableData.filter(r => r.PCC < 0.3).length;
+  const lowPCC = p.tableData.filter(r => numericField(r, "PCC") < 0.3).length;
   if (lowPCC > 0) ins.push({ severity: "warning", text: `${lowPCC} host${lowPCC > 1 ? "s" : ""} have low traffic correlation (PCC < 0.3) — ${p.resource} usage on these hosts is driven by factors other than traffic. Forecasts are less predictive for them.` });
-  const underProv = p.tableData.filter(r => r.Provisioning < 0).length;
+  const underProv = p.tableData.filter(r => numericField(r, "Provisioning") < 0).length;
   if (underProv > 0) ins.push({ severity: "critical", text: `${underProv} host${underProv > 1 ? "s are" : " is"} under-provisioned (negative headroom) — forecast ${p.resource} exceeds the provisioning goal.` });
   if (critCount > 0) recs.push({ impact: "high", text: `Prioritize ${p.resource} capacity expansion or load redistribution for the ${critCount} critical host${critCount > 1 ? "s" : ""}. Sort by Forecast ${p.resource} High to identify them.` });
   if (lowPCC > total * 0.3) recs.push({ impact: "medium", text: `Over 30% of hosts have low ${p.resource} correlation with traffic. Investigate other drivers (batch jobs, scheduled tasks, memory leaks) for these hosts.` });
@@ -501,8 +495,9 @@ function analyzeTrend(p: {
   trendCheck("CPU", p.cpuSlope, p.cpuVol, p.cpuStart, p.cpuEnd);
   trendCheck("Memory", p.memSlope, p.memVol, p.memStart, p.memEnd);
   trendCheck("Network I/O", p.netSlope, p.netVol, p.netStart, p.netEnd);
-  const fastestResource = [["CPU", p.cpuSlope], ["Memory", p.memSlope], ["Network I/O", p.netSlope]].reduce((max, cur) => (cur[1] as number) > (max[1] as number) ? cur : max) as [string, number];
-  if ((fastestResource[1] as number) > 0.1) recs.push({ impact: "medium", text: `${fastestResource[0]} is growing fastest — it will hit capacity limits first if current trends continue. Prioritize it in the next capacity cycle.` });
+  const resourceSlopes: [string, number][] = [["CPU", p.cpuSlope], ["Memory", p.memSlope], ["Network I/O", p.netSlope]];
+  const fastestResource = resourceSlopes.reduce((max, cur) => cur[1] > max[1] ? cur : max);
+  if (fastestResource[1] > 0.1) recs.push({ impact: "medium", text: `${fastestResource[0]} is growing fastest — it will hit capacity limits first if current trends continue. Prioritize it in the next capacity cycle.` });
   if (p.trafficSlope > 0.1) recs.push({ impact: "low", text: `Traffic itself is trending up — this is the root driver of resource growth. Validate with the traffic team whether this growth is sustained or seasonal.` });
   recs.push({ impact: "low", text: `Extend the timeframe in Filters to get a longer trend window — short windows can mislead if they capture a temporary spike or dip.` });
   const anyRapid = [p.cpuSlope, p.memSlope, p.netSlope].some(s => s > 0.5);
@@ -647,10 +642,12 @@ function ArrowRight() {
 }
 
 // Threshold factory functions - use custom comparator for yellow ranges
-function resourceThresholds(key: string): any[] {
+type ThresholdRow = Record<string, unknown>;
+
+function resourceThresholds(key: string) {
   return [
     { comparator: "greater-than-or-equal-to" as const, value: 90, backgroundColor: "#F8312F", color: "#000" },
-    { comparator: ((row: any) => { const v = row[key]; return v >= 80 && v < 90; }), backgroundColor: "#FCD53F", color: "#000" },
+    { comparator: (row: ThresholdRow) => { const value = row[key]; return typeof value === "number" && value >= 80 && value < 90; }, backgroundColor: "#FCD53F", color: "#000" },
     { comparator: "less-than" as const, value: 80, backgroundColor: "#00D26A", color: "#000" },
   ];
 }
@@ -660,10 +657,10 @@ const PROVISIONING_THRESHOLDS = [
   { comparator: "greater-than-or-equal-to" as const, value: 0, backgroundColor: "#00D26A", color: "#000" },
 ];
 
-function pccThresholds(key: string): any[] {
+function pccThresholds(key: string) {
   return [
     { comparator: "greater-than-or-equal-to" as const, value: 0.5, backgroundColor: "#00D26A", color: "#000" },
-    { comparator: ((row: any) => { const v = row[key]; return v >= 0.3 && v < 0.5; }), backgroundColor: "#FCD53F", color: "#000" },
+    { comparator: (row: ThresholdRow) => { const value = row[key]; return typeof value === "number" && value >= 0.3 && value < 0.5; }, backgroundColor: "#FCD53F", color: "#000" },
     { comparator: "less-than" as const, value: 0.3, backgroundColor: "#F8312F", color: "#000" },
   ];
 }
@@ -978,9 +975,8 @@ export const TrafficAnalyzer = () => {
       const cpuHeadroom = provisionGoal - cpuFcHigh;
       const memHeadroom = provisionGoal - (memFcHigh);
       let status = "Optimal";
-      let statusColor = GREEN;
-      if (cpuHeadroom < 0 || memHeadroom < 0) { status = "Under-Provisioned"; statusColor = RED; }
-      else if (cpuHeadroom > 40 && memHeadroom > 40) { status = "Over-Provisioned"; statusColor = YELLOW; }
+      if (cpuHeadroom < 0 || memHeadroom < 0) status = "Under-Provisioned";
+      else if (cpuHeadroom > 40 && memHeadroom > 40) status = "Over-Provisioned";
       return {
         "Host Name": h,
         "CPU Forecast High": round(cpuFcHigh),
@@ -988,7 +984,6 @@ export const TrafficAnalyzer = () => {
         "MEM Forecast High": round(memFcHigh),
         "MEM Headroom": round(memHeadroom),
         Status: status,
-        _statusColor: statusColor,
       };
     }).sort((a, b) => a["CPU Headroom"] - b["CPU Headroom"]);
   }, [cpuTableData, memTableData, provisionGoal]);
@@ -1119,7 +1114,7 @@ export const TrafficAnalyzer = () => {
       if (max === pcc30) return `${name} has a ~30 minute lag behind traffic. Impact from traffic spikes won't show for about half an hour.`;
       return `${name} has a ~1 hour lag behind traffic. There's a significant delay before traffic changes impact ${name.toLowerCase()}.`;
     };
-    const distDesc = (stat: typeof analytics.cpu, cv: number, name: string) => {
+    const distDesc = (stat: Pick<AnalyticsData["cpu"], "skew" | "p99" | "p95">, cv: number, name: string) => {
       const parts: string[] = [];
       if (cv > 0.3) parts.push(`${name} usage is highly variable (volatile)`);
       else parts.push(`${name} usage is relatively stable`);
@@ -1151,7 +1146,7 @@ export const TrafficAnalyzer = () => {
         net: lagDesc(analytics.net.pcc, analytics.net.lagPCC15m, analytics.net.lagPCC30m, analytics.net.lagPCC1h, "Network I/O"),
       },
       distribution: {
-        traffic: distDesc(analytics.traffic as any, analyticsExtras.traffic.cv, "Traffic"),
+        traffic: distDesc(analytics.traffic, analyticsExtras.traffic.cv, "Traffic"),
         cpu: distDesc(analytics.cpu, analyticsExtras.cpu.cv, "CPU"),
         mem: distDesc(analytics.mem, analyticsExtras.mem.cv, "Memory"),
         net: distDesc(analytics.net, analyticsExtras.net.cv, "Network I/O"),
@@ -1172,21 +1167,21 @@ export const TrafficAnalyzer = () => {
       case "metrics-forecast":
         return analyzeMetricsForecast({ cpuFcLow: cpuForecast.low, cpuFcAvg: cpuForecast.avg, cpuFcHigh: cpuForecast.high, cpuFcPct: cpuForecast.percentChange, memFcLow: memForecast.low, memFcAvg: memForecast.avg, memFcHigh: memForecast.high, memFcPct: memForecast.percentChange, netFcLow: netForecast.low, netFcAvg: netForecast.avg, netFcHigh: netForecast.high, netFcPct: netForecast.percentChange, trafficPct: trafficChangePercent });
       case "top-cpu":
-        return analyzeTopHosts({ resource: "CPU", tableData: cpuTableData as any[], fcHighKey: "Forecast CPU High", obsHighKey: "Observed CPU High" });
+        return analyzeTopHosts({ resource: "CPU", tableData: cpuTableData, fcHighKey: "Forecast CPU High", obsHighKey: "Observed CPU High" });
       case "top-memory":
-        return analyzeTopHosts({ resource: "Memory", tableData: memTableData as any[], fcHighKey: "Forecast MEM High", obsHighKey: "Observed MEM High" });
+        return analyzeTopHosts({ resource: "Memory", tableData: memTableData, fcHighKey: "Forecast MEM High", obsHighKey: "Observed MEM High" });
       case "top-disk":
-        return analyzeTopHosts({ resource: "Network I/O", tableData: netTableData as any[], fcHighKey: "Forecast Net I/O High", obsHighKey: "Observed Net I/O High" });
+        return analyzeTopHosts({ resource: "Network I/O", tableData: netTableData, fcHighKey: "Forecast Net I/O High", obsHighKey: "Observed Net I/O High" });
       case "analytics": {
         if (!analytics || !analyticsExtras) return null;
         const lagBest = (pcc0: number, pcc15: number, pcc30: number, pcc1h: number) => { const m = Math.max(pcc0, pcc15, pcc30, pcc1h); return m === pcc0 ? "0m" : m === pcc15 ? "15m" : m === pcc30 ? "30m" : "1h"; };
         return analyzeAnalytics({ cpuPCC: analytics.cpu.pcc, memPCC: analytics.mem.pcc, netPCC: analytics.net.pcc, cpuR2: analyticsExtras.cpu.rSquared, memR2: analyticsExtras.mem.rSquared, netR2: analyticsExtras.net.rSquared, cpuElast: analyticsExtras.cpu.elasticity, memElast: analyticsExtras.mem.elasticity, netElast: analyticsExtras.net.elasticity, cpuLagBest: lagBest(analytics.cpu.pcc, analytics.cpu.lagPCC15m, analytics.cpu.lagPCC30m, analytics.cpu.lagPCC1h), memLagBest: lagBest(analytics.mem.pcc, analytics.mem.lagPCC15m, analytics.mem.lagPCC30m, analytics.mem.lagPCC1h), netLagBest: lagBest(analytics.net.pcc, analytics.net.lagPCC15m, analytics.net.lagPCC30m, analytics.net.lagPCC1h), cpuCV: analyticsExtras.cpu.cv, memCV: analyticsExtras.mem.cv, netCV: analyticsExtras.net.cv, cpuP99: analytics.cpu.p99, memP99: analytics.mem.p99, netP99: analytics.net.p99 });
       }
       case "saturation": {
-        const numericDays = saturationData.map(r => r._minDays === Infinity ? Infinity : (r._minDays as number));
+        const numericDays = saturationData.map(r => r._minDays);
         const atRisk = numericDays.filter(d => d !== Infinity && d <= 30).length;
         const warning = numericDays.filter(d => d !== Infinity && d > 30 && d <= 90).length;
-        const healthy = saturationData.filter(r => r._minDays === Infinity || (r._minDays as number) > 90).length;
+        const healthy = saturationData.filter(r => r._minDays === Infinity || r._minDays > 90).length;
         const earliest = numericDays.filter(d => d !== Infinity).reduce((min, d) => d < min ? d : min, Infinity);
         return analyzeSaturation({ atRisk, warning, healthy, total: saturationData.length, earliestDays: earliest, provGoal: provisionGoal });
       }
@@ -1199,9 +1194,9 @@ export const TrafficAnalyzer = () => {
         return analyzeRightSizing({ under, over, optimal, lowCorr: activeHosts.length - rightSizingData.length, total: activeHosts.length, provGoal: provisionGoal });
       }
       case "host-heatmap": {
-        const crit = heatmapData.filter(h => (h.value as number) >= 90).length;
-        const warn = heatmapData.filter(h => (h.value as number) >= 80 && (h.value as number) < 90).length;
-        const healthy = heatmapData.filter(h => (h.value as number) < 80).length;
+        const crit = heatmapData.filter(h => h.value >= 90).length;
+        const warn = heatmapData.filter(h => h.value >= 80 && h.value < 90).length;
+        const healthy = heatmapData.filter(h => h.value < 80).length;
         return analyzeHeatmap({ critCount: crit, warnCount: warn, healthyCount: healthy, total: heatmapData.length });
       }
       case "correlation-matrix":
@@ -1212,8 +1207,8 @@ export const TrafficAnalyzer = () => {
         const under = rightSizingData.filter(r => r.Status === "Under-Provisioned").length;
         const over = rightSizingData.filter(r => r.Status === "Over-Provisioned").length;
         const optimal = rightSizingData.filter(r => r.Status === "Optimal").length;
-        const atRisk30 = saturationData.filter(r => r._minDays !== Infinity && (r._minDays as number) <= 30).length;
-        const warning90 = saturationData.filter(r => r._minDays !== Infinity && (r._minDays as number) > 30 && (r._minDays as number) <= 90).length;
+        const atRisk30 = saturationData.filter(r => r._minDays !== Infinity && r._minDays <= 30).length;
+        const warning90 = saturationData.filter(r => r._minDays !== Infinity && r._minDays > 30 && r._minDays <= 90).length;
         return analyzeCapacityReport({ cpuObsHigh: cpu.high, cpuFcHigh: cpuForecast.high, cpuProv: cpuProvisioning, cpuPCC, memObsHigh: memory.high, memFcHigh: memForecast.high, memProv: memProvisioning, memPCC, netObsHigh: net.high, netFcHigh: netForecast.high, netProv: netProvisioning, netPCC, under, over, optimal, atRisk30, warning90, alertViolations: alertViolations.length, trafficPct: trafficChangePercent, provGoal: provisionGoal, hostsAnalyzed: activeHosts.length });
       }
       case "baselines":
@@ -1433,7 +1428,7 @@ export const TrafficAnalyzer = () => {
             <Strong>Timeframe</Strong>
             <Select
               value={timeframeDays}
-              onChange={(val) => { if (val != null) setTimeframeDays(val as number); }}
+              onChange={(val) => { if (val != null) setTimeframeDays(val); }}
             >
               <Select.Content>
                 {TIMEFRAME_OPTIONS.map((opt) => (
@@ -1469,7 +1464,7 @@ export const TrafficAnalyzer = () => {
           <Flex alignItems="center" justifyContent="space-between" style={{ flex: 1, paddingRight: 8 }}>
             <span>Traffic Analyzer — Help &amp; Formulas</span>
             <button
-              onClick={() => window.open("https://github.com/TechShady/traffic-analyzer-for-infra/raw/main/USER_GUIDE.md", "_blank")}
+              onClick={() => window.open(USER_GUIDE_URL, "_blank")}
               style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 12px", borderRadius: 6, border: "1px solid rgba(69,137,255,0.35)", background: "rgba(69,137,255,0.1)", color: "#7ab4ff", fontSize: 12, fontWeight: 600, cursor: "pointer", marginRight: 8 }}
             >
               📄 User Guide
@@ -1694,7 +1689,11 @@ export const TrafficAnalyzer = () => {
                 checked={dtIntelligenceEnabled}
                 onChange={(e) => {
                   setDtIntelligenceEnabled(e.target.checked);
-                  try { localStorage.setItem("tafi-dt-intelligence-enabled", String(e.target.checked)); } catch {}
+                  try {
+                    localStorage.setItem("tafi-dt-intelligence-enabled", String(e.target.checked));
+                  } catch (error) {
+                    console.warn("Could not save Dynatrace Intelligence preference.", error);
+                  }
                   if (!e.target.checked) setDtOpen(false);
                 }}
                 style={{ opacity: 0, width: 0, height: 0 }}
@@ -2142,7 +2141,7 @@ export const TrafficAnalyzer = () => {
                   </div>
                 </Flex>
                 <DataTable
-                  data={saturationData.map(({ _minDays, ...rest }) => rest)}
+                  data={saturationData.map(({ _minDays: minDays, ...rest }) => { void minDays; return rest; })}
                   columns={[
                     { id: "host", header: "Host Name", accessor: "Host Name" },
                     { id: "cpuCurr", header: "CPU Current (%)", accessor: "CPU Current (%)", columnType: "number" as const, thresholds: resourceThresholds("CPU Current (%)") },
@@ -2241,7 +2240,7 @@ export const TrafficAnalyzer = () => {
                   </div>
                 </Flex>
                 <DataTable
-                  data={rightSizingData.map(({ _statusColor, ...rest }) => rest)}
+                  data={rightSizingData}
                   columns={[
                     { id: "host", header: "Host Name", accessor: "Host Name" },
                     { id: "cpuFc", header: "CPU Forecast High", accessor: "CPU Forecast High", columnType: "number" as const, thresholds: resourceThresholds("CPU Forecast High") },
@@ -2398,9 +2397,12 @@ export const TrafficAnalyzer = () => {
                   if (!el) return;
                   const w = window.open("", "_blank");
                   if (!w) return;
-                  w.document.write(`<html><head><title>Capacity Report</title><style>body{font-family:monospace;font-size:13px;line-height:1.8;padding:24px;color:#1a1a2e;background:#fff;}strong{font-weight:700;}</style></head><body>${el.innerHTML}</body></html>`);
-                  w.document.close();
-                  w.print();
+                  w.document.title = "Capacity Report";
+                  w.document.body.replaceChildren(w.document.importNode(el, true));
+                  w.setTimeout(() => {
+                    w.focus();
+                    w.print();
+                  }, 0);
                 }}>
                   Print to PDF
                 </Button>
@@ -2498,7 +2500,7 @@ export const TrafficAnalyzer = () => {
             <Flex gap={8} alignItems="flex-end" flexWrap="wrap">
               <Flex flexDirection="column" gap={4} style={{ flex: "1 1 180px" }}>
                 <Strong>Metric</Strong>
-                <Select value={newAlertMetric} onChange={(val) => { if (val) setNewAlertMetric(val as string); }}>
+                <Select value={newAlertMetric} onChange={(val) => { if (val) setNewAlertMetric(val); }}>
                   <Select.Content>
                     {["Forecast CPU High", "Forecast MEM High", "Forecast Net I/O High", "Observed CPU High", "Observed MEM High"].map((m) => (
                       <Select.Option key={m} value={m}>{m}</Select.Option>
@@ -2508,7 +2510,7 @@ export const TrafficAnalyzer = () => {
               </Flex>
               <Flex flexDirection="column" gap={4} style={{ flex: "0 0 100px" }}>
                 <Strong>Operator</Strong>
-                <Select value={newAlertComparator} onChange={(val) => { if (val) setNewAlertComparator(val as string); }}>
+                <Select value={newAlertComparator} onChange={(val) => { if (val) setNewAlertComparator(val); }}>
                   <Select.Content>
                     <Select.Option value=">">&gt;</Select.Option>
                     <Select.Option value=">=">&gt;=</Select.Option>

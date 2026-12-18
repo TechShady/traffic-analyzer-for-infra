@@ -31,19 +31,19 @@ export function totalClustersQuery(): string {
   return `fetch dt.entity.kubernetes_cluster, from: now()-24h | summarize cluster_count = count()`;
 }
 
-export function totalNodesQuery(clusters: string[]): string {
+export function totalNodesQuery(): string {
   return `fetch dt.entity.kubernetes_node, from: now()-24h | summarize node_count = count()`;
 }
 
-export function totalPodsQuery(clusters: string[], namespaces: string[]): string {
+export function totalPodsQuery(): string {
   return `fetch dt.entity.cloud_application, from: now()-24h | summarize pod_count = count()`;
 }
 
-export function totalRestartsQuery(clusters: string[]): string {
+export function totalRestartsQuery(): string {
   return `timeseries restarts = sum(dt.kubernetes.container.restarts), by: {k8s.cluster.name}, from: now()-24h | fieldsAdd total = arraySum(restarts) | summarize total_restarts = sum(total)`;
 }
 
-export function totalOomKillsQuery(clusters: string[]): string {
+export function totalOomKillsQuery(): string {
   return `timeseries oom = sum(dt.kubernetes.container.oom_kills), by: {k8s.cluster.name}, from: now()-24h | fieldsAdd total = arraySum(oom) | summarize total_oom_kills = sum(total)`;
 }
 

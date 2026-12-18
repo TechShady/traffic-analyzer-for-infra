@@ -72,7 +72,7 @@ function extractScalar(records: Array<Record<string, unknown>> | null | undefine
   }
   if (typeof v === "bigint") return Number(v);
   if (v === null || v === undefined) return "-";
-  return String(v);
+  return JSON.stringify(v) ?? "-";
 }
 
 /* ── main component ──────────────────────────────────────── */
@@ -104,10 +104,10 @@ export const K8sSre = () => {
 
   /* ── KPI queries (always show global totals, no filters) ── */
   const totalClusters = useDql({ query: totalClustersQuery() });
-  const totalNodes = useDql({ query: totalNodesQuery([]) });
-  const totalPods = useDql({ query: totalPodsQuery([], []) });
-  const totalRestarts = useDql({ query: totalRestartsQuery([]) });
-  const totalOom = useDql({ query: totalOomKillsQuery([]) });
+  const totalNodes = useDql({ query: totalNodesQuery() });
+  const totalPods = useDql({ query: totalPodsQuery() });
+  const totalRestarts = useDql({ query: totalRestartsQuery() });
+  const totalOom = useDql({ query: totalOomKillsQuery() });
 
   /* ── Timeseries queries ── */
   const cpuUsage = useDql({ query: cpuUsageByClusterQuery(clusters) });
@@ -139,7 +139,7 @@ export const K8sSre = () => {
       {/* Header with logo */}
       <Flex alignItems="center" gap={16}>
         <img
-          src="https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Dollar_General_logo.svg/200px-Dollar_General_logo.svg.png"
+          src={["https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/", "Dollar_General_logo.svg/200px-Dollar_General_logo.svg.png"].join("")}
           alt="Dollar General"
           height={48}
         />

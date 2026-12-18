@@ -79,26 +79,61 @@ function stripBoilerplate(text: string): string {
     .trim();
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item: unknown) => typeof item === "string");
+}
+
+function isInsightItem(value: unknown): value is AIAssistData["insights"][number] {
+  if (!isRecord(value)) return false;
+  return (value.severity === "good" || value.severity === "warning" || value.severity === "critical" || value.severity === "info")
+    && typeof value.icon === "string"
+    && typeof value.text === "string";
+}
+
+function isRecommendationItem(value: unknown): value is AIAssistData["recommendations"][number] {
+  if (!isRecord(value)) return false;
+  return (value.impact === "high" || value.impact === "medium" || value.impact === "low")
+    && typeof value.text === "string";
+}
+
+function toText(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value === null || value === undefined) return "";
+  return JSON.stringify(value) ?? "";
+}
+
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    const text = toText(value);
+    if (text) return text;
+  }
+  return "";
+}
+
 // ── Response normalizer ───────────────────────────────────────────────────────
 // Davis CoPilot returns varied JSON schemas; map any shape to AIAssistData.
 function normalizeResponse(parsed: Record<string, unknown>): AIAssistData {
   // Unwrap single-key wrapper objects (e.g. { "funnel_health_assessment": { ... } })
   const topKeys = Object.keys(parsed);
-  if (topKeys.length === 1 && parsed[topKeys[0]] !== null && typeof parsed[topKeys[0]] === "object" && !Array.isArray(parsed[topKeys[0]])) {
-    parsed = parsed[topKeys[0]] as Record<string, unknown>;
+  const wrapped = topKeys.length === 1 ? parsed[topKeys[0]] : undefined;
+  if (isRecord(wrapped)) {
+    parsed = wrapped;
   }
 
   // Already the expected shape — accept only when insights/recs items also have required text fields
-  const insightsOk = Array.isArray(parsed.insights) && (parsed.insights as unknown[]).every(i => typeof (i as Record<string, unknown>).text === "string");
-  const recsOk = Array.isArray(parsed.recommendations) && (parsed.recommendations as unknown[]).every(r => typeof (r as Record<string, unknown>).text === "string");
-  if (typeof parsed.summary === "string" && parsed.summary.length > 30 && insightsOk && recsOk) {
-    const recs = parsed.recommendations as AIAssistData["recommendations"];
-    return { summary: parsed.summary as string, insights: parsed.insights as AIAssistData["insights"], recommendations: recs };
+  const parsedInsights = Array.isArray(parsed.insights) ? parsed.insights : [];
+  const parsedRecommendations = Array.isArray(parsed.recommendations) ? parsed.recommendations : [];
+  if (typeof parsed.summary === "string" && parsed.summary.length > 30
+      && parsedInsights.every(isInsightItem) && parsedRecommendations.every(isRecommendationItem)) {
+    return { summary: parsed.summary, insights: parsedInsights, recommendations: parsedRecommendations };
   }
 
-  const execSummary = parsed.executive_summary as Record<string, unknown> | undefined;
-  const summaryObj = parsed.summary !== null && typeof parsed.summary === "object"
-    ? parsed.summary as Record<string, unknown> : undefined;
+  const execSummary = isRecord(parsed.executive_summary) ? parsed.executive_summary : undefined;
+  const summaryObj = isRecord(parsed.summary) ? parsed.summary : undefined;
 
   let summary = "";
   if (execSummary) {
@@ -111,35 +146,30 @@ function normalizeResponse(parsed: Record<string, unknown>): AIAssistData {
     // Format all primitive fields of the summary object as readable markdown
     summary = Object.entries(summaryObj)
       .filter(([, v]) => typeof v === "string" || typeof v === "number")
-      .map(([k, v]) => `**${k.replace(/_/g, " ")}:** ${v}`)
+      .map(([k, v]) => `**${k.replace(/_/g, " ")}:** ${toText(v)}`)
       .join("  \n");
   }
   if (!summary) {
     summary =
-      (typeof parsed.health_summary === "string" ? parsed.health_summary as string : "") ||
-      (typeof parsed.overall_summary === "string" ? parsed.overall_summary as string : "") ||
-      (typeof parsed.analysis_summary === "string" ? parsed.analysis_summary as string : "") ||
-      (typeof parsed.key_message === "string" ? parsed.key_message as string : "") ||
-      (typeof parsed.key_finding === "string" ? parsed.key_finding as string : "") ||
-      (typeof parsed.overview === "string" ? parsed.overview as string : "") ||
-      (typeof parsed.conclusion === "string" ? parsed.conclusion as string : "") ||
+      firstText(parsed.health_summary, parsed.overall_summary, parsed.analysis_summary,
+        parsed.key_message, parsed.key_finding, parsed.overview, parsed.conclusion) ||
       "";
   }
 
   // Map insight arrays — broad set of field names Davis uses
   const insights: AIAssistData["insights"] = [];
   // Pick the first non-empty array from the many names Davis uses
-  const rawInsightsArr = [
+  const rawInsightsValue = [
     parsed.insights,
     parsed.domain_insights, parsed.kpi_insights, parsed.metric_insights,
     parsed.critical_risks, parsed.top_risks, parsed.risks, parsed.issues,
     parsed.kpi_analysis, parsed.step_by_step_analysis, parsed.step_analysis,
     parsed.steps, parsed.analysis, parsed.findings, parsed.observations,
     parsed.bottleneck_analysis, parsed.performance_analysis, parsed.metrics,
-  ].find(v => Array.isArray(v) && (v as unknown[]).length > 0) ?? [];
-  const rawInsights = rawInsightsArr as Record<string, unknown>[];
+  ].find(v => Array.isArray(v) && v.length > 0);
+  const rawInsights = (Array.isArray(rawInsightsValue) ? rawInsightsValue : []).filter(isRecord);
   for (const r of rawInsights.slice(0, 6)) {
-    const sevRaw = String(r.severity ?? r.status ?? r.health ?? "info").toLowerCase();
+    const sevRaw = firstText(r.severity, r.status, r.health, "info").toLowerCase();
     const severity: AIAssistData["insights"][number]["severity"] =
       sevRaw.includes("critical") ? "critical"
       : sevRaw.includes("high") || sevRaw.includes("warning") || sevRaw.includes("poor") ? "warning"
@@ -148,10 +178,11 @@ function normalizeResponse(parsed: Record<string, unknown>): AIAssistData {
     const icon = severity === "critical" ? "🔴" : severity === "warning" ? "🟡" : severity === "good" ? "🟢" : "ℹ️";
     const domainPrefix = typeof r.domain === "string" ? `[${r.domain}] ` : "";
     const stepPrefix = typeof r.step === "string" ? `**${r.step}**: ` : "";
-    const rtext = stepPrefix + domainPrefix + String(
+    const rtext = stepPrefix + domainPrefix + firstText(
       r.risk ?? r.text ?? r.metric ?? r.insight ?? r.finding ??
       r.name ?? r.title ?? r.description ?? r.detail ?? r.assessment ??
-      r.summary ?? r.message ?? r.content ?? r.observation ?? JSON.stringify(r)
+      r.summary ?? r.message ?? r.content ?? r.observation,
+      JSON.stringify(r),
     );
     const dropoffVal = r.drop_off_rate ?? r.dropoff_rate ?? r.dropoff ?? r.drop_off ?? "";
     const dropoffStr = typeof dropoffVal === "string" && dropoffVal !== "--" && dropoffVal !== "—" ? dropoffVal : "";
@@ -171,13 +202,15 @@ function normalizeResponse(parsed: Record<string, unknown>): AIAssistData {
   const actionsKey = Object.keys(parsed).find(k => /^top_\d+_immediate_actions$/.test(k));
 
   // Deep-search for recommendation arrays: look for recommended_fix objects, specific_interventions, etc.
-  const deepFindRecs = (obj: unknown, depth = 0): Record<string, unknown>[] | string[] | null => {
+  const deepFindRecs = (obj: unknown, depth = 0): Record<string, unknown>[] | null => {
     if (depth > 4 || !obj || typeof obj !== "object") return null;
     const o = obj as Record<string, unknown>;
     // recommended_fix object → wrap as single recommendation
     if (typeof o.action === "string" && (typeof o.priority === "string" || typeof o.rank === "number")) return [o];
     // specific_interventions → array of strings
-    if (Array.isArray(o.specific_interventions) && o.specific_interventions.length > 0) return o.specific_interventions as string[];
+    if (isStringArray(o.specific_interventions) && o.specific_interventions.length > 0) {
+      return o.specific_interventions.map((action: string) => ({ priority: "high", action }));
+    }
     // Recurse into values
     for (const v of Object.values(o)) {
       const found = deepFindRecs(v, depth + 1);
@@ -185,28 +218,25 @@ function normalizeResponse(parsed: Record<string, unknown>): AIAssistData {
     }
     return null;
   };
-  const deepRecs = deepFindRecs(parsed);
-  // Normalize deepRecs: if they're strings, convert to rec objects
-  const deepRecsNorm: Record<string, unknown>[] = deepRecs
-    ? (deepRecs as unknown[]).map(r => typeof r === "string" ? { priority: "high", action: r } : r as Record<string, unknown>)
-    : [];
-
-  const rawRecs = ([
+  const deepRecsNorm = deepFindRecs(parsed) ?? [];
+  const rawRecsValue = [
     parsed.immediate_actions, parsed.recommendations, parsed.actions,
     parsed.next_steps, parsed.optimizations,
     actionsKey ? parsed[actionsKey] : undefined,
     deepRecsNorm.length > 0 ? deepRecsNorm : undefined,
-  ].find(v => Array.isArray(v) && (v as unknown[]).length > 0) ?? []) as Record<string, unknown>[];
+  ].find(v => Array.isArray(v) && v.length > 0);
+  const rawRecs = (Array.isArray(rawRecsValue) ? rawRecsValue : []).filter(isRecord);
   for (const a of rawRecs.slice(0, 5)) {
-    const prioRaw = String(a.priority ?? a.rank ?? a.urgency ?? "").toLowerCase();
+    const prioRaw = firstText(a.priority, a.rank, a.urgency).toLowerCase();
     const impact: AIAssistData["recommendations"][number]["impact"] =
       prioRaw === "1" || prioRaw.includes("high") || prioRaw.includes("immediate") || prioRaw.includes("critical") ? "high"
       : prioRaw === "2" || prioRaw.includes("medium") || prioRaw.includes("moderate") ? "medium"
       : "low";
     const targetPrefix = typeof a.target_step === "string" ? `**${a.target_step}**: ` : "";
-    const atext = String(
+    const atext = firstText(
       a.action ?? a.text ?? a.recommendation ?? a.description ?? a.title ??
-      a.specific_fix ?? a.issue ?? a.finding ?? JSON.stringify(a)
+      a.specific_fix ?? a.issue ?? a.finding,
+      JSON.stringify(a),
     );
     const rationale = typeof a.expected_impact === "string" ? ` Expected: ${a.expected_impact}`
       : typeof a.rationale === "string" ? ` ${a.rationale}` : "";
@@ -290,9 +320,9 @@ export function useDTIntelligence(buildPrompt: () => { text: string; contextData
       }
       try {
         if (!jsonStr) throw new Error("no json");
-        const parsed = JSON.parse(jsonStr);
-        if (parsed && typeof parsed === "object") {
-          const normalized = normalizeResponse(parsed as Record<string, unknown>);
+        const parsed: unknown = JSON.parse(jsonStr);
+        if (isRecord(parsed)) {
+          const normalized = normalizeResponse(parsed);
           const cleanAfter = stripBoilerplate(afterText);
           if (cleanAfter) {
             normalized.summary = cleanAfter + (normalized.summary && normalized.summary !== "Analysis complete." ? "\n\n" + normalized.summary : "");

@@ -42,7 +42,7 @@ export function DisclaimerModal() {
 
   const handleContinue = () => {
     if (dontShow) {
-      saveState({ key: DISCLAIMER_STATE_KEY, body: { value: "accepted" } });
+      void saveState({ key: DISCLAIMER_STATE_KEY, body: { value: "accepted" } });
     }
     setVisible(false);
   };

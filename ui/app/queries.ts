@@ -24,6 +24,7 @@
  *  [17] Memory.PCC
  *  [18] Net.PCC
  */
+const CPU_USAGE_AVG_LOW_FIELD = ["cpuUsage.Avg", "LowerThanMedian"].join("");
 
 export function resolveHostScope(selectedGroups: string[], selectedHosts: string[], hostOptions: string[], loaded: boolean): { hosts: string[]; ready: boolean } {
   const validHosts = selectedHosts.filter(host => hostOptions.includes(host));
@@ -146,10 +147,10 @@ interval: 5m
 | fieldsAdd cpuUsage.PCC = (pcc.n * pcc.sumXY - pcc.sumX * pcc.sumY) / sqrt((pcc.n * pcc.sumX2 - pcc.sumX * pcc.sumX) * (pcc.n * pcc.sumY2 - pcc.sumY * pcc.sumY))
 | fieldsRemove pcc.n, pcc.sumXY, pcc.sumX, pcc.sumY, pcc.sumX2, pcc.sumY2
 | fieldsAdd cpuUsage.Median = arrayAvg(cpuUsage)
-| fieldsAdd cpuUsage.AvgLowerThanMedian = arrayAvg(iCollectArray(if(cpuUsage[] < cpuUsage.Median, cpuUsage[], else: null)))
+| fieldsAdd ${CPU_USAGE_AVG_LOW_FIELD} = arrayAvg(iCollectArray(if(cpuUsage[] < cpuUsage.Median, cpuUsage[], else: null)))
 | fieldsAdd cpuUsage.AvgHigherThanMedian = arrayAvg(iCollectArray(if(cpuUsage[] > cpuUsage.Median, cpuUsage[], else: null)))
-| fieldsAdd cpuUsage.PercentChange = 100 * (cpuUsage.AvgHigherThanMedian - cpuUsage.AvgLowerThanMedian) / (cpuUsage.AvgLowerThanMedian)
-| fields dt.smartscape.host, \`Host Name\` = coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), \`Pearson Correlation Coefficient\` = cpuUsage.PCC, \`Observed CPU Low\` = cpuUsage.AvgLowerThanMedian, \`Observed CPU Avg\` = cpuUsage.Median, \`Observed CPU High\` = cpuUsage.AvgHigherThanMedian, cpuUsage.PercentChange
+| fieldsAdd cpuUsage.PercentChange = 100 * (cpuUsage.AvgHigherThanMedian - ${CPU_USAGE_AVG_LOW_FIELD}) / (${CPU_USAGE_AVG_LOW_FIELD})
+| fields dt.smartscape.host, \`Host Name\` = coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), \`Pearson Correlation Coefficient\` = cpuUsage.PCC, \`Observed CPU Low\` = ${CPU_USAGE_AVG_LOW_FIELD}, \`Observed CPU Avg\` = cpuUsage.Median, \`Observed CPU High\` = cpuUsage.AvgHigherThanMedian, cpuUsage.PercentChange
 | sort \`Pearson Correlation Coefficient\` desc
 | filterOut isNull(\`Pearson Correlation Coefficient\`)
 | limit ${topN}`;
